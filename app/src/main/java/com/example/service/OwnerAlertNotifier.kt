@@ -39,6 +39,12 @@ object OwnerAlertNotifier {
     const val EXTRA_OPEN_IMPORTANT_CHAT_ID = "extra_open_important_chat_id"
     const val TAB_IMPORTANT = "IMPORTANT"
 
+    const val EXTRA_OPEN_AND_PASTE = "extra_open_and_paste"
+    const val EXTRA_PASTE_PACKAGE = "extra_paste_package"
+    const val EXTRA_PASTE_SENDER = "extra_paste_sender"
+    const val EXTRA_PASTE_TEXT = "extra_paste_text"
+    const val EXTRA_PASTE_NOTIFICATION_ID = "extra_paste_notification_id"
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -82,6 +88,9 @@ object OwnerAlertNotifier {
 
     fun notificationIdForSender(senderKey: String): Int =
         4300 + (senderKey.hashCode() and 0x0FFF)
+
+    fun notificationIdForSendFailed(senderKey: String): Int =
+        8400 + (senderKey.hashCode() and 0x0FFF)
 
     fun notifyBackupUsed(
         context: Context,
@@ -264,6 +273,75 @@ object OwnerAlertNotifier {
             .setPriority(if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
+    }
+
+    /**
+     * Menampilkan notifikasi "Gagal kirim ke [alias/pengirim]" dengan tombol "Buka & tempel"
+     * yang membuka MainActivity (Activity, bukan background receiver) agar penyalinan clipboard
+     * aman di Android 10+.
+     */
+    fun notifySendFailed(
+        context: Context,
+        senderKey: String,
+        displayName: String,
+        rawSenderName: String,
+        packageName: String,
+        replyText: String,
+        reason: String = ""
+    ) {
+        val cleanReply = OwnerHandoffManager.stripAdminTagsOnly(replyText)
+        if (cleanReply.isBlank()) return
+
+        ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val notifId = notificationIdForSendFailed(senderKey)
+        val safeDisplayName = displayName.ifBlank { rawSenderName }.ifBlank { "Kontak" }
+        val title = context.getString(R.string.failed_send_notif_title, safeDisplayName)
+        val actionLabel = context.getString(R.string.failed_send_open_and_paste)
+        val preview = cleanReply.replace(Regex("[\\r\\n]+"), " ").trim().take(240)
+        val body = buildString {
+            append(preview)
+            if (reason.isNotBlank()) {
+                append("\n")
+                append(reason.trim())
+            }
+        }
+
+        val openAndPasteIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_AND_PASTE, true)
+            putExtra(EXTRA_PASTE_PACKAGE, packageName)
+            putExtra(EXTRA_PASTE_SENDER, rawSenderName)
+            putExtra(EXTRA_PASTE_TEXT, cleanReply)
+            putExtra(EXTRA_PASTE_NOTIFICATION_ID, notifId)
+        }
+        val openAndPastePendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            openAndPasteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_balasai)
+            .setContentTitle(title)
+            .setContentText(preview)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openAndPastePendingIntent)
+            .addAction(0, actionLabel, openAndPastePendingIntent)
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())

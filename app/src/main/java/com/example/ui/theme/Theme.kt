@@ -7,6 +7,8 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
@@ -71,6 +73,79 @@ val BalasAiShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+@Immutable
+data class ChatColors(
+    val accent: Color,
+    val unreadBadge: Color,
+    val onUnreadBadge: Color,
+    val listBackground: Color,
+    val headerBackground: Color,
+    val searchBackground: Color,
+    val divider: Color,
+    val wallpaper: Color,
+    val incomingBubble: Color,
+    val outgoingBubble: Color,
+    val botBubble: Color,
+    val bubbleText: Color,
+    val metaText: Color,
+    val datePillBg: Color,
+    val datePillText: Color,
+    val composerBg: Color,
+    val composerInputBg: Color,
+    val memberNamePalette: List<Color>
+) {
+    fun memberColorFor(name: String): Color {
+        val idx = (name.trim().lowercase().hashCode() and Int.MAX_VALUE) % memberNamePalette.size
+        return memberNamePalette[idx]
+    }
+}
+
+@Composable
+fun rememberChatColors(darkTheme: Boolean = isSystemInDarkTheme()): ChatColors =
+    if (darkTheme) {
+        ChatColors(
+            accent = ChatAccentDark,
+            unreadBadge = ChatUnreadBadgeDark,
+            onUnreadBadge = ChatOnUnreadBadgeDark,
+            listBackground = ChatListBgDark,
+            headerBackground = ChatHeaderBgDark,
+            searchBackground = ChatSearchBgDark,
+            divider = ChatDividerDark,
+            wallpaper = ChatWallpaperDark,
+            incomingBubble = ChatIncomingBubbleDark,
+            outgoingBubble = ChatOutgoingBubbleDark,
+            botBubble = ChatBotBubbleDark,
+            bubbleText = ChatBubbleTextDark,
+            metaText = ChatMetaTextDark,
+            datePillBg = ChatDatePillBgDark,
+            datePillText = ChatDatePillTextDark,
+            composerBg = ChatComposerBgDark,
+            composerInputBg = ChatComposerInputBgDark,
+            memberNamePalette = ChatMemberColorsDark
+        )
+    } else {
+        ChatColors(
+            accent = ChatAccentLight,
+            unreadBadge = ChatUnreadBadgeLight,
+            onUnreadBadge = ChatOnUnreadBadgeLight,
+            listBackground = ChatListBgLight,
+            headerBackground = ChatHeaderBgLight,
+            searchBackground = ChatSearchBgLight,
+            divider = ChatDividerLight,
+            wallpaper = ChatWallpaperLight,
+            incomingBubble = ChatIncomingBubbleLight,
+            outgoingBubble = ChatOutgoingBubbleLight,
+            botBubble = ChatBotBubbleLight,
+            bubbleText = ChatBubbleTextLight,
+            metaText = ChatMetaTextLight,
+            datePillBg = ChatDatePillBgLight,
+            datePillText = ChatDatePillTextLight,
+            composerBg = ChatComposerBgLight,
+            composerInputBg = ChatComposerInputBgLight,
+            memberNamePalette = ChatMemberColorsLight
+        )
+    }
+
 @Composable
 fun BalasAiTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -85,3 +160,4 @@ fun BalasAiTheme(
         content = content
     )
 }
+

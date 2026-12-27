@@ -34,6 +34,7 @@ object ManualReplyHelper {
 
     private val PHONE_ONLY_REGEX = Regex("""^[+\d\s\-().]+$""")
     private val NON_DIGITS_REGEX = Regex("""\D+""")
+    private val PLACEHOLDER_REGEX = Regex("""\[[^\[\]\r\n]+\]""")
 
     /**
      * Menyusun prompt akhir untuk pembuatan draf balasan manual dengan tetap
@@ -89,34 +90,83 @@ object ManualReplyHelper {
     }
 
     /**
-     * Mengekstrak nomor telepon untuk tautan wa.me jika string memang berupa nomor telepon
-     * (menolak nama kontak biasa atau kode tiket SRV-...).
+     * Mengekstrak dan menormalisasi nomor telepon untuk tautan wa.me:
+     * - 08xx dan +628xx menjadi 628xx.
+     * - Awalan internasional 00xx dinormalisasi menjadi xx.
+     * - Kode negara lain (mis. +1..., +60..., +65...) dibiarkan.
+     * - Menolak nama kontak, kode tiket, panjang < 8 atau > 15 digit, dan format lokal tak valid.
      */
     fun extractPhoneNumberForWhatsApp(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw.trim().removePrefix("tel:").removePrefix("TEL:").trim()
         if (cleaned.isEmpty() || !PHONE_ONLY_REGEX.matches(cleaned)) return null
+        if (cleaned.startsWith("+0")) return null
+        if (cleaned.count { it == '+' } > 1 || (cleaned.contains('+') && !cleaned.startsWith('+'))) {
+            return null
+        }
         var digits = cleaned.replace(NON_DIGITS_REGEX, "")
-        if (digits.startsWith("0")) {
-            digits = "62${digits.substring(1)}"
+        if (digits.isEmpty() || digits.all { it == '0' }) return null
+
+        val hasPlus = cleaned.startsWith("+")
+        digits = when {
+            !hasPlus && digits.startsWith("00") -> digits.substring(2)
+            !hasPlus && digits.startsWith("08") -> "62${digits.substring(1)}"
+            !hasPlus && digits.startsWith("0") -> return null
+            else -> digits
         }
         return if (digits.length in 8..15) digits else null
     }
 
     /**
-     * Membangun Intent untuk membuka WhatsApp (langsung ke chat nomor jika diketahui).
+     * Mengembalikan daftar paket WhatsApp / WhatsApp Business yang terpasang di perangkat.
+     */
+    fun getInstalledWhatsAppPackages(packageManager: PackageManager): List<String> {
+        return listOf(
+            MessageFilterEngine.PKG_WHATSAPP,
+            MessageFilterEngine.PKG_WHATSAPP_BUSINESS
+        ).filter { pkg -> packageManager.getLaunchIntentForPackage(pkg) != null }
+    }
+
+    /**
+     * Menemukan placeholder seperti [nama], [harga], atau [isian] di dalam teks pesan.
+     */
+    fun findPlaceholders(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        return PLACEHOLDER_REGEX.findAll(text)
+            .map { it.value.trim() }
+            .filter { it.length > 2 }
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * Membangun Intent untuk membuka WhatsApp. Jika nomor telepon diketahui, membuka
+     * https://wa.me/<nomor> (dengan parameter ?text=<encoded> jika prefillText diisi).
+     * Tag [ADMIN|...] dibuang otomatis sebelum dimasukkan ke URL.
      */
     fun buildWhatsAppOpenIntent(
         packageName: String,
         phoneNumber: String?,
-        packageManager: PackageManager
+        packageManager: PackageManager,
+        prefillText: String? = null,
+        strictPackage: Boolean = false
     ): Intent? {
         val cleanDigits = extractPhoneNumberForWhatsApp(phoneNumber)
         if (cleanDigits != null) {
-            val uri = Uri.parse("https://wa.me/$cleanDigits")
-            val candidates = listOf(packageName, MessageFilterEngine.PKG_WHATSAPP, MessageFilterEngine.PKG_WHATSAPP_BUSINESS)
-                .filter { it.isNotBlank() }
-                .distinct()
+            val cleanPrefill = prefillText?.let { OwnerHandoffManager.stripAdminTagsOnly(it) }.orEmpty()
+            val url = if (cleanPrefill.isNotBlank()) {
+                "https://wa.me/$cleanDigits?text=${Uri.encode(cleanPrefill)}"
+            } else {
+                "https://wa.me/$cleanDigits"
+            }
+            val uri = Uri.parse(url)
+            val candidates = if (strictPackage) {
+                listOf(packageName).filter { it.isNotBlank() }
+            } else {
+                listOf(packageName, MessageFilterEngine.PKG_WHATSAPP, MessageFilterEngine.PKG_WHATSAPP_BUSINESS)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            }
             for (pkg in candidates) {
                 if (packageManager.getLaunchIntentForPackage(pkg) != null) {
                     return Intent(Intent.ACTION_VIEW, uri).apply {
@@ -125,23 +175,105 @@ object ManualReplyHelper {
                     }
                 }
             }
+            if (strictPackage) return null
             return Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
         return (packageManager.getLaunchIntentForPackage(packageName)
-            ?: packageManager.getLaunchIntentForPackage(MessageFilterEngine.PKG_WHATSAPP)
-            ?: packageManager.getLaunchIntentForPackage(MessageFilterEngine.PKG_WHATSAPP_BUSINESS))
+            ?: if (strictPackage) null else packageManager.getLaunchIntentForPackage(MessageFilterEngine.PKG_WHATSAPP)
+            ?: if (strictPackage) null else packageManager.getLaunchIntentForPackage(MessageFilterEngine.PKG_WHATSAPP_BUSINESS))
             ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
     }
 
     fun copyToClipboard(context: Context, text: String): Boolean {
+        val cleanText = OwnerHandoffManager.stripAdminTagsOnly(text)
+        if (cleanText.isBlank()) return false
         return runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                 ?: return false
-            val clip = android.content.ClipData.newPlainText("Draf Balasan BalasAI", text)
+            val clip = android.content.ClipData.newPlainText("Draf Balasan BalasAI", cleanText)
             clipboard.setPrimaryClip(clip)
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * Harus dipanggil dari konteks Activity (bukan background receiver/service).
+     * 1. Buang tag [ADMIN|...] dan salin teks ke clipboard.
+     * 2. Jika pengirim berupa nomor (atau nomor tersimpan), buka https://wa.me/<nomor>?text=<encoded>.
+     * 3. Jika hanya nama, buka chat lewat contentIntent notifikasi asli bila masih ada; jika tidak buka WhatsApp.
+     * 4. Tampilkan toast pemberitahuan agar pengguna menempel lalu kirim manual (tanpa auto-click kirim).
+     */
+    fun openAndPasteReply(
+        activityContext: Context,
+        packageName: String,
+        senderName: String,
+        replyText: String,
+        replyActionStore: ReplyActionStore
+    ): OpenPasteResult {
+        val cleanText = OwnerHandoffManager.stripAdminTagsOnly(replyText)
+        if (cleanText.isBlank()) {
+            return OpenPasteResult(copied = false, target = OpenPasteTarget.NONE, cleanText = "")
+        }
+
+        val copied = copyToClipboard(activityContext, cleanText)
+        val phone = replyActionStore.getPhoneNumber(packageName, senderName)
+        val target = if (!phone.isNullOrBlank()) {
+            val intent = buildWhatsAppOpenIntent(
+                packageName = packageName,
+                phoneNumber = phone,
+                packageManager = activityContext.packageManager,
+                prefillText = cleanText
+            )
+            val launched = intent != null && runCatching {
+                activityContext.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) OpenPasteTarget.WA_ME_PREFILLED else OpenPasteTarget.NONE
+        } else {
+            val originalContentIntent = replyActionStore.getContentIntent(packageName, senderName)
+            val openedViaContentIntent = originalContentIntent != null && runCatching {
+                originalContentIntent.send()
+                true
+            }.getOrDefault(false)
+            if (openedViaContentIntent) {
+                OpenPasteTarget.CONTENT_INTENT
+            } else {
+                val fallbackIntent = buildWhatsAppOpenIntent(
+                    packageName = packageName,
+                    phoneNumber = null,
+                    packageManager = activityContext.packageManager
+                )
+                val launched = fallbackIntent != null && runCatching {
+                    activityContext.startActivity(fallbackIntent)
+                    true
+                }.getOrDefault(false)
+                if (launched) OpenPasteTarget.WHATSAPP_APP else OpenPasteTarget.NONE
+            }
+        }
+
+        val toastText = if (target == OpenPasteTarget.NONE) {
+            activityContext.getString(com.example.R.string.failed_send_open_failed_toast)
+        } else {
+            activityContext.getString(com.example.R.string.failed_send_copied_toast)
+        }
+        if (copied) {
+            android.widget.Toast.makeText(activityContext, toastText, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return OpenPasteResult(copied = copied, target = target, cleanText = cleanText)
+    }
 }
+
+enum class OpenPasteTarget {
+    WA_ME_PREFILLED,
+    CONTENT_INTENT,
+    WHATSAPP_APP,
+    NONE
+}
+
+data class OpenPasteResult(
+    val copied: Boolean,
+    val target: OpenPasteTarget,
+    val cleanText: String
+)

@@ -86,6 +86,16 @@ class AppPreferencesRepository(
                 .apply()
         }
 
+        val legacyPlainGitHubToken = prefs.getString(KEY_LEGACY_GITHUB_TOKEN, null)?.trim().orEmpty()
+        if (legacyPlainGitHubToken.isNotEmpty()) {
+            if (secureKeyStore.getGitHubToken().isEmpty()) {
+                secureKeyStore.saveGitHubToken(legacyPlainGitHubToken)
+            }
+            prefs.edit().remove(KEY_LEGACY_GITHUB_TOKEN).apply()
+        } else if (prefs.contains(KEY_LEGACY_GITHUB_TOKEN)) {
+            prefs.edit().remove(KEY_LEGACY_GITHUB_TOKEN).apply()
+        }
+
         return AppSettings(
             isEnabled = prefs.getBoolean(KEY_ENABLED, false),
             apiKey = apiKey,
@@ -461,6 +471,7 @@ class AppPreferencesRepository(
         prefs.edit()
             .putString(KEY_GITHUB_REPO_URL, cleanUrl)
             .putString(KEY_GITHUB_BRANCH, cleanBranch)
+            .remove(KEY_LEGACY_GITHUB_TOKEN)
             .apply()
         _settings.value = _settings.value.copy(
             githubRepoUrl = cleanUrl,
@@ -526,6 +537,7 @@ class AppPreferencesRepository(
         private const val KEY_GITHUB_AUTO_INCLUDE_NEW = "github_auto_include_new"
         private const val KEY_GITHUB_SELECTED_PATHS = "github_selected_paths"
         private const val KEY_GITHUB_HAS_SYNCED_ONCE = "github_has_synced_once"
+        private const val KEY_LEGACY_GITHUB_TOKEN = "github_token"
         private const val KEY_OWNER_HANDOFF_ENABLED = "owner_handoff_enabled"
         private const val KEY_OWNER_HANDOFF_PAUSE_MINUTES = "owner_handoff_pause_minutes"
         private const val KEY_OWNER_HANDOFF_PHRASES = "owner_handoff_phrases"

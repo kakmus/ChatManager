@@ -68,3 +68,60 @@ val OpenAiAccent = Color(0xFF10A37F)
 val GroqAccent = Color(0xFFF55036)
 val XaiAccent = Color(0xFF475569)
 val AnthropicAccent = Color(0xFFC2643B)
+
+// Chat List & Room Palette — Light
+val ChatAccentLight = Color(0xFF008069)
+val ChatUnreadBadgeLight = Color(0xFF1DAA61)
+val ChatOnUnreadBadgeLight = Color(0xFFFFFFFF)
+val ChatListBgLight = Color(0xFFFFFFFF)
+val ChatHeaderBgLight = Color(0xFFFFFFFF)
+val ChatSearchBgLight = Color(0xFFF0F2F5)
+val ChatDividerLight = Color(0xFFE9EDEF)
+val ChatWallpaperLight = Color(0xFFEFEAE2)
+val ChatIncomingBubbleLight = Color(0xFFFFFFFF)
+val ChatOutgoingBubbleLight = Color(0xFFD9FDD3)
+val ChatBotBubbleLight = Color(0xFFE4F7EF)
+val ChatBubbleTextLight = Color(0xFF111B21)
+val ChatMetaTextLight = Color(0xFF667781)
+val ChatDatePillBgLight = Color(0xF0FFFFFF)
+val ChatDatePillTextLight = Color(0xFF54656F)
+val ChatComposerBgLight = Color(0xFFF0F2F5)
+val ChatComposerInputBgLight = Color(0xFFFFFFFF)
+
+// Chat List & Room Palette — Dark
+val ChatAccentDark = Color(0xFF00A884)
+val ChatUnreadBadgeDark = Color(0xFF21C063)
+val ChatOnUnreadBadgeDark = Color(0xFF0B141A)
+val ChatListBgDark = Color(0xFF0B141A)
+val ChatHeaderBgDark = Color(0xFF111B21)
+val ChatSearchBgDark = Color(0xFF202C33)
+val ChatDividerDark = Color(0xFF222E35)
+val ChatWallpaperDark = Color(0xFF0B141A)
+val ChatIncomingBubbleDark = Color(0xFF202C33)
+val ChatOutgoingBubbleDark = Color(0xFF005C4B)
+val ChatBotBubbleDark = Color(0xFF0E4752)
+val ChatBubbleTextDark = Color(0xFFE9EDEF)
+val ChatMetaTextDark = Color(0xFF8696A0)
+val ChatDatePillBgDark = Color(0xFF182229)
+val ChatDatePillTextDark = Color(0xFF8696A0)
+val ChatComposerBgDark = Color(0xFF0B141A)
+val ChatComposerInputBgDark = Color(0xFF2A3942)
+
+// Group Member Sender Name Palette (Light / Dark)
+val ChatMemberColorsLight = listOf(
+    Color(0xFF027EB5),
+    Color(0xFF008069),
+    Color(0xFFB34C1A),
+    Color(0xFF7B3FA0),
+    Color(0xFFB3265A),
+    Color(0xFF526A00)
+)
+val ChatMemberColorsDark = listOf(
+    Color(0xFF53BDEB),
+    Color(0xFF56DFB8),
+    Color(0xFFFFB27D),
+    Color(0xFFD2A4FF),
+    Color(0xFFFF8BB4),
+    Color(0xFFC5E063)
+)
+

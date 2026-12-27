@@ -112,7 +112,7 @@ class ImportantChatRoomTest {
         }
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         try {
@@ -212,7 +212,7 @@ class ImportantChatRoomTest {
     }
 
     @Test
-    fun buildThreads_sortsMendesakKomplainThenNewest_andSeparatesByPackage() = runBlocking {
+    fun buildThreads_sortsNewestFirst_andSeparatesByPackage() = runBlocking {
         val chats = listOf(
             ImportantChatEntity(
                 id = 1, senderKey = "com.whatsapp|harga", timestamp = 9_000L,
@@ -242,10 +242,198 @@ class ImportantChatRoomTest {
 
         val threads = ImportantChatRepository.buildThreads(chats, emptyList())
         assertEquals(4, threads.size)
-        assertEquals("com.whatsapp.w4b|mendesak", threads[0].senderKey)
-        assertEquals("com.whatsapp|mendesak", threads[1].senderKey)
-        assertEquals("com.whatsapp|komplain", threads[2].senderKey)
-        assertEquals("com.whatsapp|harga", threads[3].senderKey)
+        assertEquals("com.whatsapp|harga", threads[0].senderKey)
+        assertEquals("com.whatsapp|komplain", threads[1].senderKey)
+        assertEquals("com.whatsapp.w4b|mendesak", threads[2].senderKey)
+        assertEquals("com.whatsapp|mendesak", threads[3].senderKey)
+        assertTrue(threads.all { it.isImportant })
+    }
+
+    @Test
+    fun migration3To4_preservesExistingMessagesAndAddsGroupColumns() = runBlocking {
+        val dbFile = context.getDatabasePath("migration_v3_v4_test.db")
+        dbFile.delete()
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { rawDb ->
+            rawDb.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `reply_logs` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `appLabel` TEXT NOT NULL,
+                    `senderName` TEXT NOT NULL,
+                    `incomingMessage` TEXT NOT NULL,
+                    `replyMessage` TEXT NOT NULL,
+                    `providerName` TEXT NOT NULL,
+                    `modelId` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `reason` TEXT NOT NULL,
+                    `latencyMs` INTEGER NOT NULL,
+                    `isSimulated` INTEGER NOT NULL,
+                    `timestamp` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            rawDb.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `important_chats` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `senderKey` TEXT NOT NULL,
+                    `timestamp` INTEGER NOT NULL,
+                    `senderName` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `appLabel` TEXT NOT NULL,
+                    `category` TEXT NOT NULL,
+                    `summary` TEXT NOT NULL,
+                    `originalMessage` TEXT NOT NULL,
+                    `botReply` TEXT NOT NULL,
+                    `messageCount` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_important_chats_senderKey` ON `important_chats` (`senderKey`)")
+            rawDb.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `important_chat_messages` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `senderKey` TEXT NOT NULL,
+                    `packageName` TEXT NOT NULL,
+                    `senderName` TEXT NOT NULL,
+                    `text` TEXT NOT NULL,
+                    `origin` TEXT NOT NULL,
+                    `isRead` INTEGER NOT NULL,
+                    `timestamp` INTEGER NOT NULL,
+                    `dedupeKey` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_important_chat_messages_senderKey` ON `important_chat_messages` (`senderKey`)")
+            rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_important_chat_messages_timestamp` ON `important_chat_messages` (`timestamp`)")
+            rawDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_important_chat_messages_senderKey_dedupeKey` ON `important_chat_messages` (`senderKey`, `dedupeKey`)")
+            rawDb.execSQL(
+                """
+                INSERT INTO `important_chat_messages` (`senderKey`,`packageName`,`senderName`,`text`,`origin`,`isRead`,`timestamp`,`dedupeKey`)
+                VALUES ('com.whatsapp|budi','com.whatsapp','Budi','Halo lama','CUSTOMER',0,1500,'CUSTOMER|ts1500|halo lama')
+                """.trimIndent()
+            )
+            rawDb.version = 3
+        }
+
+        val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.name)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val msgs = migratedDb.importantChatMessageDao().getMessagesForSender("com.whatsapp|budi").first()
+            assertEquals(1, msgs.size)
+            assertEquals("Halo lama", msgs[0].text)
+            assertFalse(msgs[0].isGroup)
+            assertEquals("", msgs[0].memberSenderName)
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun buildThreads_includesMessageOnlyThreadsAndLabelsImportantOnlyWhenPresent() = runBlocking {
+        val regularKey = OwnerHandoffManager.buildSenderKey(MessageFilterEngine.PKG_WHATSAPP, "Doni")
+        val importantKey = OwnerHandoffManager.buildSenderKey(MessageFilterEngine.PKG_WHATSAPP, "Sinta")
+
+        repository.recordMessage(
+            senderKey = regularKey,
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            senderName = "Doni",
+            text = "Halo bang",
+            origin = ChatMessageOrigin.CUSTOMER,
+            sourceTimestampMs = fakeNowMs + 5_000L
+        )
+        repository.recordOrMerge(
+            senderKey = importantKey,
+            senderName = "Sinta",
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            appLabel = "WhatsApp",
+            category = ImportantCategory.KOMPLAIN,
+            summary = "LCD rusak",
+            incomingMessage = "Layar bergaris",
+            timestamp = fakeNowMs + 2_000L
+        )
+        repository.recordMessage(
+            senderKey = importantKey,
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            senderName = "Sinta",
+            text = "Layar bergaris",
+            origin = ChatMessageOrigin.CUSTOMER,
+            sourceTimestampMs = fakeNowMs + 2_000L
+        )
+
+        val threads = ImportantChatRepository.buildThreads(
+            repository.allChats.first(),
+            repository.allMessages.first()
+        )
+        assertEquals(2, threads.size)
+        assertEquals(regularKey, threads[0].senderKey)
+        assertFalse(threads[0].isImportant)
+        assertEquals(0L, threads[0].primaryChatId)
+        assertEquals(1, threads[0].unreadCount)
+
+        assertEquals(importantKey, threads[1].senderKey)
+        assertTrue(threads[1].isImportant)
+        assertEquals(ImportantCategory.KOMPLAIN, threads[1].highestCategory)
+    }
+
+    @Test
+    fun groupThread_keepsSingleThreadPerGroupAndDoesNotDedupeDifferentMembers() = runBlocking {
+        val groupKey = ImportantChatRepository.buildGroupThreadKey(
+            MessageFilterEngine.PKG_WHATSAPP,
+            "Komunitas Servis"
+        )
+        val firstInserted = repository.recordMessage(
+            senderKey = groupKey,
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            senderName = "Komunitas Servis",
+            text = "Siap",
+            origin = ChatMessageOrigin.CUSTOMER,
+            sourceTimestampMs = fakeNowMs + 10_000L,
+            isGroup = true,
+            memberSenderName = "Adi"
+        )
+        val secondInserted = repository.recordMessage(
+            senderKey = groupKey,
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            senderName = "Komunitas Servis",
+            text = "Siap",
+            origin = ChatMessageOrigin.CUSTOMER,
+            sourceTimestampMs = fakeNowMs + 10_000L,
+            isGroup = true,
+            memberSenderName = "Beni"
+        )
+        val duplicateSameMember = repository.recordMessage(
+            senderKey = groupKey,
+            packageName = MessageFilterEngine.PKG_WHATSAPP,
+            senderName = "Komunitas Servis",
+            text = "Siap",
+            origin = ChatMessageOrigin.CUSTOMER,
+            sourceTimestampMs = fakeNowMs + 10_000L,
+            isGroup = true,
+            memberSenderName = "Adi"
+        )
+
+        assertTrue(firstInserted)
+        assertTrue(secondInserted)
+        assertFalse(duplicateSameMember)
+
+        val msgs = repository.messagesForSender(groupKey).first()
+        assertEquals(2, msgs.size)
+        assertTrue(msgs.all { it.isGroup })
+        assertEquals(setOf("Adi", "Beni"), msgs.map { it.memberSenderName }.toSet())
+
+        val threads = ImportantChatRepository.buildThreads(emptyList(), repository.allMessages.first())
+        assertEquals(1, threads.size)
+        assertTrue(threads[0].isGroup)
+        assertFalse(threads[0].isImportant)
+        assertEquals("Komunitas Servis", threads[0].senderName)
+        assertEquals(2, threads[0].unreadCount)
     }
 
     @Test

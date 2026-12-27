@@ -37,7 +37,10 @@ data class ImportantChatThread(
     val lastTimestamp: Long,
     val unreadCount: Int,
     val totalMessageCount: Int,
-    val originalMessageFallback: String
+    val originalMessageFallback: String,
+    val isImportant: Boolean = true,
+    val isGroup: Boolean = false,
+    val lastMessageSenderName: String = ""
 )
 
 /**
@@ -164,7 +167,9 @@ class ImportantChatRepository(
         origin: ChatMessageOrigin,
         timestamp: Long = clock(),
         sourceTimestampMs: Long = 0L,
-        isRead: Boolean = origin.isOutgoing
+        isRead: Boolean = origin.isOutgoing,
+        isGroup: Boolean = false,
+        memberSenderName: String = ""
     ): Boolean {
         val mDao = messageDao ?: return false
         val cleanText = text.trim()
@@ -172,7 +177,14 @@ class ImportantChatRepository(
         maybePruneOldMessages()
 
         val effectiveTs = if (sourceTimestampMs > 0L) sourceTimestampMs else timestamp
-        val dedupeKey = buildDedupeKey(origin, cleanText, sourceTimestampMs, effectiveTs)
+        val cleanMember = if (isGroup) memberSenderName.trim() else ""
+        val dedupeKey = buildDedupeKey(
+            origin = origin,
+            text = cleanText,
+            sourceTimestampMs = sourceTimestampMs,
+            fallbackTimestampMs = effectiveTs,
+            memberSenderName = cleanMember
+        )
         val rowId = mDao.insertIgnore(
             ImportantChatMessageEntity(
                 senderKey = senderKey,
@@ -182,7 +194,9 @@ class ImportantChatRepository(
                 origin = origin.name,
                 isRead = isRead,
                 timestamp = effectiveTs,
-                dedupeKey = dedupeKey
+                dedupeKey = dedupeKey,
+                isGroup = isGroup,
+                memberSenderName = cleanMember
             )
         )
         return rowId != -1L
@@ -335,11 +349,20 @@ class ImportantChatRepository(
         const val RETENTION_WINDOW_MS = RETENTION_DAYS * 24L * 60L * 60L * 1000L
         private const val PRUNE_INTERVAL_MS = 60L * 60L * 1000L
 
+        const val GROUP_KEY_PREFIX = "grp:"
+
+        fun buildGroupThreadKey(packageName: String, groupTitle: String): String {
+            val cleanPkg = packageName.trim().lowercase()
+            val cleanTitle = groupTitle.trim().lowercase().replace(Regex("\\s+"), " ")
+            return "$cleanPkg|$GROUP_KEY_PREFIX$cleanTitle"
+        }
+
         fun buildDedupeKey(
             origin: ChatMessageOrigin,
             text: String,
             sourceTimestampMs: Long,
-            fallbackTimestampMs: Long
+            fallbackTimestampMs: Long,
+            memberSenderName: String = ""
         ): String {
             val normalizedText = text.lowercase().replace(Regex("\\s+"), " ").trim().take(240)
             val timePart = when {
@@ -347,7 +370,12 @@ class ImportantChatRepository(
                 origin == ChatMessageOrigin.CUSTOMER -> "b${fallbackTimestampMs / 60_000L}"
                 else -> "o${fallbackTimestampMs / 10_000L}"
             }
-            return "${origin.name}|$timePart|$normalizedText"
+            val memberPart = memberSenderName.trim().lowercase()
+                .replace(Regex("\\s+"), " ")
+                .takeIf { it.isNotEmpty() }
+                ?.let { "$it|" }
+                .orEmpty()
+            return "${origin.name}|$timePart|$memberPart$normalizedText"
         }
 
         fun inferOriginFromLog(log: ReplyLogEntity): ChatMessageOrigin {
@@ -366,93 +394,124 @@ class ImportantChatRepository(
         }
 
         /**
-         * Mengelompokkan baris important_chats + important_chat_messages menjadi
-         * satu baris per pengirim (senderKey = packageName|nama), diurutkan:
-         * MENDESAK -> KOMPLAIN -> pesan terbaru (dengan yang belum selesai di atas).
+         * Membangun daftar thread bergaya WhatsApp dari seluruh tabel pesan
+         * (`important_chat_messages`) dan menggabungkan label opsional dari `important_chats`.
+         * Diurutkan berdasarkan waktu pesan terbaru (descending).
          */
         fun buildThreads(
             chats: List<ImportantChatEntity>,
             messages: List<ImportantChatMessageEntity>
         ): List<ImportantChatThread> {
-            if (chats.isEmpty()) return emptyList()
+            if (chats.isEmpty() && messages.isEmpty()) return emptyList()
             val messagesBySender = messages.groupBy { it.senderKey }
             val chatsBySender = chats.groupBy { it.senderKey }
+            val allKeys = (chatsBySender.keys + messagesBySender.keys)
 
-            return chatsBySender.map { (senderKey, senderChats) ->
-                val unresolved = senderChats.filter {
-                    ImportantChatStatus.fromString(it.status) != ImportantChatStatus.SELESAI
-                }
-                val activePool = unresolved.ifEmpty { senderChats }
-                val primaryChat = activePool.minWith(
-                    compareBy<ImportantChatEntity> { ImportantCategory.fromName(it.category).priority }
-                        .thenByDescending { it.timestamp }
-                )
-                val highestCat = activePool
-                    .map { ImportantCategory.fromName(it.category) }
-                    .minByOrNull { it.priority } ?: ImportantCategory.LAINNYA
-                val status = when {
-                    unresolved.any { ImportantChatStatus.fromString(it.status) == ImportantChatStatus.BARU } ->
-                        ImportantChatStatus.BARU
-                    unresolved.isNotEmpty() -> ImportantChatStatus.DIPROSES
-                    else -> ImportantChatStatus.SELESAI
-                }
-
+            return allKeys.mapNotNull { senderKey ->
+                val senderChats = chatsBySender[senderKey].orEmpty()
                 val senderMessages = messagesBySender[senderKey].orEmpty()
                     .sortedWith(compareBy({ it.timestamp }, { it.id }))
+
+                if (senderChats.isEmpty() && senderMessages.isEmpty()) return@mapNotNull null
+
                 val latestMessage = senderMessages.lastOrNull()
                 val unreadCount = senderMessages.count {
                     !it.isRead && ChatMessageOrigin.fromString(it.origin) == ChatMessageOrigin.CUSTOMER
                 }
+                val isGroup = senderMessages.any { it.isGroup } || senderKey.contains("|$GROUP_KEY_PREFIX")
 
-                val preview = when {
-                    latestMessage != null -> latestMessage.text.replace(Regex("\\s+"), " ").trim()
-                    primaryChat.originalMessage.isNotBlank() ->
-                        primaryChat.originalMessage.lines().lastOrNull { it.isNotBlank() }.orEmpty().trim()
-                    else -> primaryChat.summary
+                if (senderChats.isNotEmpty()) {
+                    val unresolved = senderChats.filter {
+                        ImportantChatStatus.fromString(it.status) != ImportantChatStatus.SELESAI
+                    }
+                    val activePool = unresolved.ifEmpty { senderChats }
+                    val primaryChat = activePool.minWith(
+                        compareBy<ImportantChatEntity> { ImportantCategory.fromName(it.category).priority }
+                            .thenByDescending { it.timestamp }
+                    )
+                    val highestCat = activePool
+                        .map { ImportantCategory.fromName(it.category) }
+                        .minByOrNull { it.priority } ?: ImportantCategory.LAINNYA
+                    val status = when {
+                        unresolved.any { ImportantChatStatus.fromString(it.status) == ImportantChatStatus.BARU } ->
+                            ImportantChatStatus.BARU
+                        unresolved.isNotEmpty() -> ImportantChatStatus.DIPROSES
+                        else -> ImportantChatStatus.SELESAI
+                    }
+                    val newestChat = senderChats.maxBy { it.timestamp }
+                    val preview = when {
+                        latestMessage != null -> latestMessage.text.replace(Regex("\\s+"), " ").trim()
+                        primaryChat.originalMessage.isNotBlank() ->
+                            primaryChat.originalMessage.lines().lastOrNull { it.isNotBlank() }.orEmpty().trim()
+                        else -> primaryChat.summary
+                    }
+                    val lastOrigin = latestMessage?.let { ChatMessageOrigin.fromString(it.origin) }
+                        ?: ChatMessageOrigin.CUSTOMER
+                    val lastTs = maxOf(
+                        primaryChat.timestamp,
+                        senderChats.maxOf { it.timestamp },
+                        latestMessage?.timestamp ?: 0L
+                    )
+                    val packageName = latestMessage?.packageName?.ifBlank { newestChat.packageName }
+                        ?: newestChat.packageName
+                    val threadName = if (isGroup) {
+                        latestMessage?.senderName?.ifBlank { newestChat.senderName } ?: newestChat.senderName
+                    } else {
+                        newestChat.senderName.ifBlank { latestMessage?.senderName.orEmpty() }
+                    }
+
+                    ImportantChatThread(
+                        senderKey = senderKey,
+                        packageName = packageName,
+                        senderName = threadName,
+                        appLabel = newestChat.appLabel.ifBlank {
+                            com.example.service.MessageFilterEngine.appLabelFor(packageName)
+                        },
+                        primaryChatId = primaryChat.id,
+                        highestCategory = highestCat,
+                        summary = primaryChat.summary,
+                        status = status,
+                        lastMessagePreview = preview,
+                        lastMessageOrigin = lastOrigin,
+                        lastTimestamp = lastTs,
+                        unreadCount = unreadCount,
+                        totalMessageCount = maxOf(senderMessages.size, senderChats.sumOf { it.messageCount }),
+                        originalMessageFallback = newestChat.originalMessage,
+                        isImportant = true,
+                        isGroup = isGroup,
+                        lastMessageSenderName = latestMessage?.memberSenderName.orEmpty()
+                    )
+                } else {
+                    val lastMsg = latestMessage ?: return@mapNotNull null
+                    val packageName = lastMsg.packageName
+                    val threadName = lastMsg.senderName
+                    val preview = lastMsg.text.replace(Regex("\\s+"), " ").trim()
+                    val lastOrigin = ChatMessageOrigin.fromString(lastMsg.origin)
+
+                    ImportantChatThread(
+                        senderKey = senderKey,
+                        packageName = packageName,
+                        senderName = threadName,
+                        appLabel = com.example.service.MessageFilterEngine.appLabelFor(packageName),
+                        primaryChatId = 0L,
+                        highestCategory = ImportantCategory.LAINNYA,
+                        summary = "",
+                        status = ImportantChatStatus.SELESAI,
+                        lastMessagePreview = preview,
+                        lastMessageOrigin = lastOrigin,
+                        lastTimestamp = lastMsg.timestamp,
+                        unreadCount = unreadCount,
+                        totalMessageCount = senderMessages.size,
+                        originalMessageFallback = preview,
+                        isImportant = false,
+                        isGroup = isGroup,
+                        lastMessageSenderName = lastMsg.memberSenderName
+                    )
                 }
-                val lastOrigin = latestMessage?.let { ChatMessageOrigin.fromString(it.origin) }
-                    ?: ChatMessageOrigin.CUSTOMER
-                val lastTs = maxOf(
-                    primaryChat.timestamp,
-                    senderChats.maxOf { it.timestamp },
-                    latestMessage?.timestamp ?: 0L
-                )
-                val newestChat = senderChats.maxBy { it.timestamp }
-
-                ImportantChatThread(
-                    senderKey = senderKey,
-                    packageName = newestChat.packageName,
-                    senderName = newestChat.senderName,
-                    appLabel = newestChat.appLabel,
-                    primaryChatId = primaryChat.id,
-                    highestCategory = highestCat,
-                    summary = primaryChat.summary,
-                    status = status,
-                    lastMessagePreview = preview,
-                    lastMessageOrigin = lastOrigin,
-                    lastTimestamp = lastTs,
-                    unreadCount = unreadCount,
-                    totalMessageCount = maxOf(senderMessages.size, senderChats.sumOf { it.messageCount }),
-                    originalMessageFallback = newestChat.originalMessage
-                )
             }.sortedWith(
-                compareBy<ImportantChatThread>(
-                    { threadSortRank(it) },
-                    { -it.lastTimestamp }
-                )
+                compareByDescending<ImportantChatThread> { it.lastTimestamp }
+                    .thenBy { it.senderName.lowercase() }
             )
-        }
-
-        private fun threadSortRank(thread: ImportantChatThread): Int {
-            val resolved = thread.status == ImportantChatStatus.SELESAI
-            return when {
-                !resolved && thread.highestCategory == ImportantCategory.MENDESAK -> 0
-                !resolved && thread.highestCategory == ImportantCategory.KOMPLAIN -> 1
-                !resolved -> 2
-                thread.highestCategory == ImportantCategory.MENDESAK -> 3
-                thread.highestCategory == ImportantCategory.KOMPLAIN -> 4
-                else -> 5
-            }
         }
 
         fun sortByPriorityThenNewest(items: List<ImportantChatEntity>): List<ImportantChatEntity> =

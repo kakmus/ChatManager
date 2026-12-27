@@ -12,7 +12,8 @@ data class IncomingMessageCandidate(
     val isGroupConversation: Boolean,
     val isSummaryNotification: Boolean,
     val isSelfSent: Boolean = false,
-    val messageTimestamp: Long = 0L
+    val messageTimestamp: Long = 0L,
+    val conversationTitle: String = ""
 )
 
 sealed class FilterDecision {
@@ -234,7 +235,7 @@ class MessageFilterEngine(
         return if (messageTimestamp > 0L) "$base@$messageTimestamp" else base
     }
 
-    private fun isGenericSummaryText(text: String): Boolean {
+    internal fun isGenericSummaryText(text: String): Boolean {
         val lower = text.lowercase().trim()
         return Regex("^\\d+\\s+(new\\s+)?(messages?|pesan)(\\s+from|\\s+dari)?.*$").matches(lower) ||
             lower == "checking for new messages" ||

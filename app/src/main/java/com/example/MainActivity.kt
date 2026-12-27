@@ -71,12 +71,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ReplyLogEntity
 import com.example.service.BatteryOptimizationHelper
+import com.example.service.ManualReplyHelper
 import com.example.service.OwnerAlertNotifier
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.ImportantChatScreen
@@ -131,7 +134,17 @@ class MainActivity : ComponentActivity() {
             BalasAiTheme {
                 BalasAiApp(
                     viewModel = viewModel,
-                    openImportantTabSignal = openImportantTabSignal.value
+                    openImportantTabSignal = openImportantTabSignal.value,
+                    onOpenAndPasteFailedReply = { log ->
+                        val container = (application as BalasAiApplication).container
+                        ManualReplyHelper.openAndPasteReply(
+                            activityContext = this@MainActivity,
+                            packageName = log.packageName,
+                            senderName = log.senderName,
+                            replyText = log.replyMessage,
+                            replyActionStore = container.replyActionStore
+                        )
+                    }
                 )
             }
         }
@@ -145,6 +158,31 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(OwnerAlertNotifier.EXTRA_OPEN_AND_PASTE, false)) {
+            val pkg = intent.getStringExtra(OwnerAlertNotifier.EXTRA_PASTE_PACKAGE).orEmpty()
+            val sender = intent.getStringExtra(OwnerAlertNotifier.EXTRA_PASTE_SENDER).orEmpty()
+            val text = intent.getStringExtra(OwnerAlertNotifier.EXTRA_PASTE_TEXT).orEmpty()
+            val notifId = intent.getIntExtra(OwnerAlertNotifier.EXTRA_PASTE_NOTIFICATION_ID, 0)
+            if (notifId != 0) {
+                NotificationManagerCompat.from(this).cancel(notifId)
+            }
+            intent.removeExtra(OwnerAlertNotifier.EXTRA_OPEN_AND_PASTE)
+            intent.removeExtra(OwnerAlertNotifier.EXTRA_PASTE_PACKAGE)
+            intent.removeExtra(OwnerAlertNotifier.EXTRA_PASTE_SENDER)
+            intent.removeExtra(OwnerAlertNotifier.EXTRA_PASTE_TEXT)
+            intent.removeExtra(OwnerAlertNotifier.EXTRA_PASTE_NOTIFICATION_ID)
+            if (text.isNotBlank()) {
+                val container = (application as BalasAiApplication).container
+                ManualReplyHelper.openAndPasteReply(
+                    activityContext = this,
+                    packageName = pkg,
+                    senderName = sender,
+                    replyText = text,
+                    replyActionStore = container.replyActionStore
+                )
+            }
+            return
+        }
         val targetTab = intent.getStringExtra(OwnerAlertNotifier.EXTRA_OPEN_TAB)
         val chatId = intent.getLongExtra(OwnerAlertNotifier.EXTRA_OPEN_IMPORTANT_CHAT_ID, 0L)
         if (targetTab == OwnerAlertNotifier.TAB_IMPORTANT || chatId > 0L) {
@@ -161,7 +199,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BalasAiApp(
     viewModel: MainViewModel,
-    openImportantTabSignal: Int
+    openImportantTabSignal: Int,
+    onOpenAndPasteFailedReply: (ReplyLogEntity) -> Unit
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -170,8 +209,9 @@ private fun BalasAiApp(
     val importantChatThreads by viewModel.importantChatThreads.collectAsStateWithLifecycle()
     val filteredImportantThreads by viewModel.filteredImportantThreads.collectAsStateWithLifecycle()
     val unresolvedImportantCount by viewModel.unresolvedImportantCount.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
     val pausedSenderKeys by viewModel.pausedSenderKeys.collectAsStateWithLifecycle()
-    val importantStatusFilter by viewModel.importantStatusFilter.collectAsStateWithLifecycle()
+    val chatListFilter by viewModel.chatListFilter.collectAsStateWithLifecycle()
     val importantSearchQuery by viewModel.importantSearchQuery.collectAsStateWithLifecycle()
     val activeRoomThread by viewModel.activeRoomThread.collectAsStateWithLifecycle()
     val activeRoomMessages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
@@ -188,6 +228,8 @@ private fun BalasAiApp(
     val rulesError by viewModel.rulesError.collectAsStateWithLifecycle()
     val githubManifest by viewModel.githubManifest.collectAsStateWithLifecycle()
     val githubSyncState by viewModel.githubSyncState.collectAsStateWithLifecycle()
+    val replyTemplateState by viewModel.replyTemplateState.collectAsStateWithLifecycle()
+    val replyTemplateUiState by viewModel.replyTemplateUiState.collectAsStateWithLifecycle()
     val simulatorState by viewModel.simulatorState.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
     val isServiceConnected by viewModel.isServiceConnected.collectAsStateWithLifecycle()
@@ -405,14 +447,15 @@ private fun BalasAiApp(
                                     threads = filteredImportantThreads,
                                     allThreadsCount = importantChatThreads.size,
                                     unresolvedCount = unresolvedImportantCount,
+                                    unreadChatsCount = unreadChatCount,
                                     pausedSenderKeys = pausedSenderKeys,
-                                    selectedStatus = importantStatusFilter,
+                                    selectedFilter = chatListFilter,
                                     searchQuery = importantSearchQuery,
                                     activeRoomThread = activeRoomThread,
                                     activeRoomMessages = activeRoomMessages,
                                     manualReplyState = manualReplyState,
                                     pendingOpenChatId = pendingOpenImportantChatId,
-                                    onSelectStatus = viewModel::setImportantStatusFilter,
+                                    onSelectFilter = viewModel::setChatListFilter,
                                     onSearchChange = viewModel::setImportantSearchQuery,
                                     onOpenRoom = viewModel::openImportantRoom,
                                     onOpenRoomByChatId = viewModel::openImportantRoomByChatId,
@@ -423,11 +466,15 @@ private fun BalasAiApp(
                                     onManualReplyDraftChange = viewModel::updateManualReplyDraft,
                                     onGenerateManualReplyDraft = viewModel::generateManualReplyDraft,
                                     onSendManualReply = viewModel::sendManualReply,
+                                    onOpenAndPasteRoom = viewModel::openAndPasteFromRoom,
                                     onMarkRoomDone = viewModel::markRoomDone,
                                     onResumeBot = viewModel::resumeBotForSender,
                                     onDeleteRoom = viewModel::deleteImportantRoom,
                                     onInfoMessage = viewModel::showInfoToast,
-                                    allowedContacts = settings.allowedContacts
+                                    allowedContacts = settings.allowedContacts,
+                                    replyTemplates = replyTemplateState.templates,
+                                    replyTemplateGroups = replyTemplateState.groups,
+                                    onAddAllowedContact = viewModel::addAllowedContact
                                 )
 
                                 NavTab.HISTORY -> HistoryScreen(
@@ -442,7 +489,8 @@ private fun BalasAiApp(
                                     onDeleteLog = viewModel::deleteLog,
                                     onClearAll = viewModel::clearAllLogs,
                                     allowedContacts = settings.allowedContacts,
-                                    onAddAllowedContact = viewModel::addAllowedContact
+                                    onAddAllowedContact = viewModel::addAllowedContact,
+                                    onOpenAndPaste = onOpenAndPasteFailedReply
                                 )
 
                                 NavTab.SETTINGS -> SettingsScreen(
@@ -503,7 +551,24 @@ private fun BalasAiApp(
                                     incomingRecordCount = incomingRecordCount,
                                     onToggleRecordIncoming = viewModel::setRecordIncomingEnabled,
                                     onExportIncomingRecords = viewModel::exportIncomingRecords,
-                                    onClearIncomingRecords = viewModel::clearIncomingRecords
+                                    onClearIncomingRecords = viewModel::clearIncomingRecords,
+                                    replyTemplateState = replyTemplateState,
+                                    replyTemplateUiState = replyTemplateUiState,
+                                    onAddReplyTemplate = viewModel::addReplyTemplate,
+                                    onUpdateReplyTemplate = viewModel::updateReplyTemplate,
+                                    onToggleReplyTemplateEnabled = viewModel::toggleReplyTemplateEnabled,
+                                    onDeleteReplyTemplate = viewModel::deleteReplyTemplate,
+                                    onDuplicateReplyTemplate = viewModel::duplicateReplyTemplate,
+                                    onMoveReplyTemplatesToGroup = viewModel::moveReplyTemplatesToGroup,
+                                    onAddReplyTemplateGroup = viewModel::addReplyTemplateGroup,
+                                    onRenameReplyTemplateGroup = viewModel::renameReplyTemplateGroup,
+                                    onMoveReplyTemplateGroup = viewModel::moveReplyTemplateGroup,
+                                    onDeleteReplyTemplateGroup = viewModel::deleteReplyTemplateGroup,
+                                    onSyncReplyTemplates = viewModel::syncReplyTemplatesFromGitHub,
+                                    onPushReplyTemplates = viewModel::pushReplyTemplatesToGitHub,
+                                    onUseGitHubTemplatesVersion = viewModel::useGitHubTemplatesVersion,
+                                    onDismissReplyTemplateConflict = viewModel::dismissReplyTemplateConflict,
+                                    onDismissReplyTemplateMessages = viewModel::dismissReplyTemplateMessages
                                 )
                             }
                         }

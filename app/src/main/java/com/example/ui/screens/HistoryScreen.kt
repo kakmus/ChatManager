@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FilterAlt
@@ -88,6 +89,7 @@ fun HistoryScreen(
     onClearAll: () -> Unit,
     allowedContacts: List<AllowedContact> = emptyList(),
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
+    onOpenAndPaste: (ReplyLogEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -274,6 +276,7 @@ fun HistoryScreen(
                         pendingItem = pendingItem,
                         nowMs = nowMs,
                         onAddToAllowedList = { pendingAddIdentifier = log.senderName },
+                        onOpenAndPaste = { onOpenAndPaste(log) },
                         onCancelPending = { pendingItem?.let { onCancelPending(it.senderKey) } },
                         onDelete = { onDeleteLog(log.id) }
                     )
@@ -341,6 +344,7 @@ private fun LogEntryCard(
     pendingItem: PendingQueueItem?,
     nowMs: Long,
     onAddToAllowedList: () -> Unit,
+    onOpenAndPaste: () -> Unit,
     onCancelPending: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -572,7 +576,29 @@ private fun LogEntryCard(
                 }
             }
 
-            if (!log.isSimulated && log.senderName.isNotBlank()) {
+            val canOpenAndPaste = status == LogStatus.FAILED && log.replyMessage.isNotBlank()
+            val showAllowedRow = !log.isSimulated && log.senderName.isNotBlank()
+            if (canOpenAndPaste) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onOpenAndPaste,
+                        modifier = Modifier.testTag("history_open_paste_${log.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.failed_send_open_and_paste))
+                    }
+                }
+            }
+            if (showAllowedRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Start,

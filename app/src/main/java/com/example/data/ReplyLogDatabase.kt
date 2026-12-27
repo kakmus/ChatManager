@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -70,7 +71,9 @@ data class ImportantChatMessageEntity(
     val origin: String,
     val isRead: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
-    val dedupeKey: String
+    val dedupeKey: String,
+    @ColumnInfo(defaultValue = "0") val isGroup: Boolean = false,
+    @ColumnInfo(defaultValue = "") val memberSenderName: String = ""
 )
 
 @Dao
@@ -215,7 +218,7 @@ interface ImportantChatMessageDao {
         ImportantChatEntity::class,
         ImportantChatMessageEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -282,13 +285,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `important_chat_messages` ADD COLUMN `isGroup` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `important_chat_messages` ADD COLUMN `memberSenderName` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "balasai_logs.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
         }
     }

@@ -18,6 +18,7 @@ import com.example.data.ImportantChatRepository
 import com.example.data.PromptContextSelector
 import com.example.data.ReplyLogEntity
 import com.example.data.ReplyLogRepository
+import com.example.data.ReplyTemplateRepository
 import com.example.data.SecureKeyStore
 import com.example.data.ServiceTicketDecision
 import com.example.data.ServiceTicketRepository
@@ -63,6 +64,7 @@ class AppContainer(context: Context) {
         messageDao = database.importantChatMessageDao()
     )
     val gitHubSourceRepository = GitHubSourceRepository(appContext)
+    val replyTemplateRepository = ReplyTemplateRepository(appContext)
     val aiApiClient = AiApiClient()
     val filterEngine = MessageFilterEngine()
     val diagnosticsTracker = ListenerDiagnosticsTracker()
@@ -100,15 +102,6 @@ class AppContainer(context: Context) {
                 logs = recentLogs
             )
         }
-        importantChatRepository.recordMessage(
-            senderKey = senderKey,
-            packageName = packageName,
-            senderName = senderName,
-            text = incomingText,
-            origin = ChatMessageOrigin.CUSTOMER,
-            sourceTimestampMs = sourceTimestampMs,
-            isRead = false
-        )
     }
 
     private suspend fun mirrorReplyIfInImportantChats(
@@ -119,18 +112,14 @@ class AppContainer(context: Context) {
         origin: ChatMessageOrigin
     ) {
         if (replyText.isBlank()) return
-        if (importantChatRepository.hasUnresolvedBySenderKey(senderKey) ||
-            ownerHandoffManager.isPaused(senderKey)
-        ) {
-            importantChatRepository.recordMessage(
-                senderKey = senderKey,
-                packageName = packageName,
-                senderName = senderName,
-                text = replyText,
-                origin = origin,
-                isRead = true
-            )
-        }
+        importantChatRepository.recordMessage(
+            senderKey = senderKey,
+            packageName = packageName,
+            senderName = senderName,
+            text = replyText,
+            origin = origin,
+            isRead = true
+        )
     }
 
     /**
@@ -352,6 +341,17 @@ class AppContainer(context: Context) {
                 messageCount = upsert.messageCount,
                 summary = upsert.summary
             )
+            if (shouldReply && !sent && safeText.isNotBlank()) {
+                OwnerAlertNotifier.notifySendFailed(
+                    context = appContext,
+                    senderKey = handoffKey,
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    rawSenderName = task.senderName,
+                    packageName = task.packageName,
+                    replyText = safeText,
+                    reason = "Balasan media gagal dikirim melalui RemoteInput."
+                )
+            }
             finalizeTaskLog(
                 task = task,
                 status = when {
@@ -359,7 +359,7 @@ class AppContainer(context: Context) {
                     !shouldReply -> LogStatus.SKIPPED
                     else -> LogStatus.FAILED
                 },
-                replyMessage = if (sent) safeText else "",
+                replyMessage = if (shouldReply) safeText else "",
                 providerName = "Media",
                 modelId = "media_only",
                 reason = if (!shouldReply) {
@@ -479,10 +479,21 @@ class AppContainer(context: Context) {
                 messageCount = upsert.messageCount,
                 summary = upsert.summary
             )
+            if (!sent && safeText.isNotBlank()) {
+                OwnerAlertNotifier.notifySendFailed(
+                    context = appContext,
+                    senderKey = handoffKey,
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    rawSenderName = task.senderName,
+                    packageName = task.packageName,
+                    replyText = safeText,
+                    reason = "Balasan struk/kode hilang gagal dikirim melalui RemoteInput."
+                )
+            }
             finalizeTaskLog(
                 task = task,
                 status = if (sent) LogStatus.SENT else LogStatus.FAILED,
-                replyMessage = if (sent) safeText else "",
+                replyMessage = safeText,
                 providerName = "Admin",
                 modelId = "struk_hilang",
                 reason = "Struk/kode hilang · dicatat di Chat Penting (CEK_STATUS)"
@@ -559,10 +570,21 @@ class AppContainer(context: Context) {
                 messageCount = upsert.messageCount,
                 summary = upsert.summary
             )
+            if (!sent && safeText.isNotBlank()) {
+                OwnerAlertNotifier.notifySendFailed(
+                    context = appContext,
+                    senderKey = handoffKey,
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    rawSenderName = task.senderName,
+                    packageName = task.packageName,
+                    replyText = safeText,
+                    reason = "Balasan tiket gagal dikirim melalui RemoteInput."
+                )
+            }
             finalizeTaskLog(
                 task = task,
                 status = if (sent) LogStatus.SENT else LogStatus.FAILED,
-                replyMessage = if (sent) safeText else "",
+                replyMessage = safeText,
                 providerName = "Tiket",
                 modelId = "tickets.json",
                 reason = ticketDecision.logReason
@@ -591,10 +613,21 @@ class AppContainer(context: Context) {
                     origin = ChatMessageOrigin.FIXED
                 )
             }
+            if (!sent && safeText.isNotBlank()) {
+                OwnerAlertNotifier.notifySendFailed(
+                    context = appContext,
+                    senderKey = handoffKey,
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    rawSenderName = task.senderName,
+                    packageName = task.packageName,
+                    replyText = safeText,
+                    reason = "Balasan permintaan kode servis gagal dikirim melalui RemoteInput."
+                )
+            }
             finalizeTaskLog(
                 task = task,
                 status = if (sent) LogStatus.SENT else LogStatus.FAILED,
-                replyMessage = if (sent) safeText else "",
+                replyMessage = safeText,
                 providerName = "Tiket",
                 modelId = "minta_kode",
                 reason = ticketDecision.logReason
@@ -851,6 +884,15 @@ class AppContainer(context: Context) {
                         packageName = task.packageName,
                         sender = task.senderName
                     )
+                    OwnerAlertNotifier.notifySendFailed(
+                        context = appContext,
+                        senderKey = handoffKey,
+                        displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                        rawSenderName = task.senderName,
+                        packageName = task.packageName,
+                        replyText = safeReplyText,
+                        reason = "Gagal mengirim balasan melalui PendingIntent RemoteInput."
+                    )
                     finalizeTaskLog(
                         task = task,
                         status = LogStatus.FAILED,
@@ -879,9 +921,26 @@ class AppContainer(context: Context) {
                     FallbackStatus.RATE_LIMITED -> " (balasan cadangan dilewati: batas 30 mnt)"
                     FallbackStatus.SEND_FAILED -> " (balasan cadangan gagal dikirim)"
                 }
+                val failedFallbackReply = if (outcome.fallbackStatus == FallbackStatus.SEND_FAILED) {
+                    ReplyFailoverExecutor.FALLBACK_REPLY_TEXT
+                } else {
+                    ""
+                }
+                if (failedFallbackReply.isNotBlank()) {
+                    OwnerAlertNotifier.notifySendFailed(
+                        context = appContext,
+                        senderKey = handoffKey,
+                        displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                        rawSenderName = task.senderName,
+                        packageName = task.packageName,
+                        replyText = failedFallbackReply,
+                        reason = "Balasan cadangan gagal dikirim melalui RemoteInput."
+                    )
+                }
                 finalizeTaskLog(
                     task = task,
                     status = LogStatus.FAILED,
+                    replyMessage = failedFallbackReply,
                     providerName = failProvider.shortName,
                     modelId = failModel,
                     reason = outcome.finalErrorSummary + fallbackNote

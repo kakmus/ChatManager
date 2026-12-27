@@ -31,6 +31,11 @@ import com.example.model.ImportantChatStatus
 import com.example.model.LogStatus
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
+import com.example.model.ReplyTemplateGroupValidationResult
+import com.example.model.ReplyTemplateLocalState
+import com.example.model.ReplyTemplatePushResult
+import com.example.model.ReplyTemplateUiState
+import com.example.model.ReplyTemplateValidationResult
 import com.example.service.AutoReplyForegroundService
 import com.example.service.BatteryOptimizationHelper
 import com.example.service.DiagnosticCounters
@@ -78,6 +83,13 @@ enum class LogFilter(val status: LogStatus?) {
     SENT(LogStatus.SENT),
     SKIPPED(LogStatus.SKIPPED),
     FAILED(LogStatus.FAILED)
+}
+
+enum class ChatListFilter {
+    ALL,
+    UNREAD,
+    IMPORTANT,
+    GROUP
 }
 
 sealed interface SimulatorUiState {
@@ -136,8 +148,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val importantChatRepo = container.importantChatRepository
     private val aiClient = container.aiApiClient
     private val gitHubRepo = container.gitHubSourceRepository
+    private val replyTemplateRepo = container.replyTemplateRepository
 
     val settings: StateFlow<AppSettings> = prefsRepo.settings
+    val replyTemplateState: StateFlow<ReplyTemplateLocalState> = replyTemplateRepo.state
     val isKeystoreEncrypted: Boolean = prefsRepo.isKeystoreEncrypted
 
     val isServiceConnected: StateFlow<Boolean> = WhatsAppNotificationListenerService.isConnected
@@ -208,6 +222,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val pausedSenderKeys: StateFlow<Set<String>> = container.ownerHandoffManager.pausedKeysFlow
 
+    private val _chatListFilter = MutableStateFlow(ChatListFilter.ALL)
+    val chatListFilter: StateFlow<ChatListFilter> = _chatListFilter.asStateFlow()
+
+    val unreadChatCount: StateFlow<Int> = importantChatThreads
+        .map { threads -> threads.count { it.unreadCount > 0 } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     private val _importantStatusFilter = MutableStateFlow<ImportantChatStatus?>(null)
     val importantStatusFilter: StateFlow<ImportantChatStatus?> = _importantStatusFilter.asStateFlow()
 
@@ -219,21 +240,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredImportantThreads: StateFlow<List<ImportantChatThread>> = combine(
         importantChatThreads,
-        _importantStatusFilter,
+        _chatListFilter,
         _importantSearchQuery,
         settings
-    ) { threads, statusFilter, query, currentSettings ->
+    ) { threads, listFilter, query, currentSettings ->
         val q = query.trim().lowercase()
         threads.filter { thread ->
-            val matchesStatus = statusFilter == null || thread.status == statusFilter
-            val displayAlias = AllowedContactHelper.displayNameFor(thread.senderName, currentSettings.allowedContacts)
+            val matchesFilter = when (listFilter) {
+                ChatListFilter.ALL -> true
+                ChatListFilter.UNREAD -> thread.unreadCount > 0
+                ChatListFilter.IMPORTANT -> thread.isImportant
+                ChatListFilter.GROUP -> thread.isGroup
+            }
+            val displayAlias = if (thread.isGroup) {
+                thread.senderName
+            } else {
+                AllowedContactHelper.displayNameFor(thread.senderName, currentSettings.allowedContacts)
+            }
             val matchesQuery = q.isEmpty() ||
                 thread.senderName.lowercase().contains(q) ||
                 displayAlias.lowercase().contains(q) ||
                 thread.lastMessagePreview.lowercase().contains(q) ||
-                thread.summary.lowercase().contains(q) ||
-                thread.highestCategory.label.lowercase().contains(q)
-            matchesStatus && matchesQuery
+                thread.lastMessageSenderName.lowercase().contains(q) ||
+                (thread.isImportant && (
+                    thread.summary.lowercase().contains(q) ||
+                        thread.highestCategory.label.lowercase().contains(q)
+                    ))
+            matchesFilter && matchesQuery
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -294,6 +327,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _githubSyncState = MutableStateFlow(GitHubSyncUiState())
     val githubSyncState: StateFlow<GitHubSyncUiState> = _githubSyncState.asStateFlow()
+
+    private val _replyTemplateUiState = MutableStateFlow(ReplyTemplateUiState())
+    val replyTemplateUiState: StateFlow<ReplyTemplateUiState> = _replyTemplateUiState.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -646,12 +682,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .takeIf { it.isNotEmpty() }
                     ?.joinToString("\n")
                 val info = "Sinkron selesai: ${syncRes.manifest.rulesCount} rules, ${syncRes.manifest.skillsCount} skills, ${syncRes.manifest.knowledgeCount} knowledge."
+                val templateSync = replyTemplateRepo.syncFromGitHub(cleanUrl, cleanBranch, cleanToken)
+                val templateNote = templateSync.getOrNull()?.let { outcome ->
+                    when {
+                        outcome.preservedLocalUnsent && outcome.remoteChangedWhileDirty -> {
+                            _replyTemplateUiState.value = ReplyTemplateUiState(warningMessage = outcome.infoMessage)
+                            " ${outcome.infoMessage}"
+                        }
+                        outcome.preservedLocalUnsent -> {
+                            _replyTemplateUiState.value = ReplyTemplateUiState(infoMessage = outcome.infoMessage)
+                            " ${outcome.infoMessage}"
+                        }
+                        outcome.remoteFileExists -> {
+                            _replyTemplateUiState.value = ReplyTemplateUiState(infoMessage = outcome.infoMessage)
+                            " Templat: ${outcome.state.templates.size}."
+                        }
+                        else -> ""
+                    }
+                }.orEmpty()
                 _githubSyncState.value = GitHubSyncUiState(
                     isSyncing = false,
                     warningMessage = warningText,
-                    infoMessage = info
+                    infoMessage = info + templateNote
                 )
-                _toastMessage.value = info
+                _toastMessage.value = info + templateNote
             }.onFailure { err ->
                 val safeMsg = err.message ?: "Gagal menyinkronkan repositori GitHub."
                 _githubSyncState.value = GitHubSyncUiState(
@@ -688,6 +742,176 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _toastMessage.value = "Data lokal GitHub berhasil dihapus."
         }
+    }
+
+    fun addReplyTemplate(
+        id: String,
+        title: String,
+        reply: String,
+        enabled: Boolean,
+        groupId: String? = null
+    ): ReplyTemplateValidationResult {
+        val result = replyTemplateRepo.addTemplate(id, title, reply, enabled, groupId)
+        if (result.isValid) {
+            _toastMessage.value = "Templat disimpan lokal (belum dikirim)."
+        }
+        return result
+    }
+
+    fun updateReplyTemplate(
+        originalId: String,
+        newId: String,
+        title: String,
+        reply: String,
+        enabled: Boolean,
+        groupId: String? = null
+    ): ReplyTemplateValidationResult {
+        val result = replyTemplateRepo.updateTemplate(originalId, newId, title, reply, enabled, groupId)
+        if (result.isValid) {
+            _toastMessage.value = "Templat disimpan lokal (belum dikirim)."
+        }
+        return result
+    }
+
+    fun duplicateReplyTemplate(id: String) {
+        val duplicated = replyTemplateRepo.duplicateTemplate(id)
+        if (duplicated != null) {
+            _toastMessage.value = "Templat diduplikasi lokal (belum dikirim)."
+        }
+    }
+
+    fun moveReplyTemplatesToGroup(templateIds: Set<String>, targetGroupId: String?) {
+        val moved = replyTemplateRepo.moveTemplatesToGroup(templateIds, targetGroupId)
+        if (moved > 0) {
+            val targetName = if (targetGroupId.isNullOrBlank()) {
+                "Tanpa grup"
+            } else {
+                replyTemplateRepo.state.value.groups.firstOrNull { it.id == targetGroupId }?.name ?: "Tanpa grup"
+            }
+            _toastMessage.value = "$moved templat dipindahkan ke $targetName (belum dikirim)."
+        }
+    }
+
+    fun addReplyTemplateGroup(name: String): ReplyTemplateGroupValidationResult {
+        val (validation, _) = replyTemplateRepo.addGroup(name)
+        if (validation.isValid) {
+            _toastMessage.value = "Grup disimpan lokal (belum dikirim)."
+        }
+        return validation
+    }
+
+    fun renameReplyTemplateGroup(groupId: String, newName: String): ReplyTemplateGroupValidationResult {
+        val validation = replyTemplateRepo.renameGroup(groupId, newName)
+        if (validation.isValid) {
+            _toastMessage.value = "Grup disimpan lokal (belum dikirim)."
+        }
+        return validation
+    }
+
+    fun moveReplyTemplateGroup(groupId: String, moveUp: Boolean) {
+        replyTemplateRepo.moveGroup(groupId, moveUp)
+    }
+
+    fun deleteReplyTemplateGroup(groupId: String) {
+        replyTemplateRepo.deleteGroup(groupId)
+        _toastMessage.value = "Grup dihapus. Templat dipindahkan ke Tanpa grup."
+    }
+
+    fun toggleReplyTemplateEnabled(id: String, enabled: Boolean) {
+        replyTemplateRepo.toggleEnabled(id, enabled)
+    }
+
+    fun deleteReplyTemplate(id: String) {
+        replyTemplateRepo.deleteTemplate(id)
+        _toastMessage.value = "Templat dihapus lokal (belum dikirim)."
+    }
+
+    fun syncReplyTemplatesFromGitHub() {
+        val currentSettings = settings.value
+        viewModelScope.launch {
+            _replyTemplateUiState.value = ReplyTemplateUiState(isSyncing = true)
+            val result = replyTemplateRepo.syncFromGitHub(
+                rawRepoUrl = currentSettings.githubRepoUrl,
+                rawBranch = currentSettings.githubBranch,
+                rawToken = currentSettings.githubToken
+            )
+            result.onSuccess { outcome ->
+                _replyTemplateUiState.value = if (outcome.preservedLocalUnsent && outcome.remoteChangedWhileDirty) {
+                    ReplyTemplateUiState(warningMessage = outcome.infoMessage)
+                } else {
+                    ReplyTemplateUiState(infoMessage = outcome.infoMessage)
+                }
+                _toastMessage.value = outcome.infoMessage
+            }.onFailure { err ->
+                val msg = err.message ?: "Gagal menyinkronkan templat dari GitHub."
+                _replyTemplateUiState.value = ReplyTemplateUiState(errorMessage = msg)
+            }
+        }
+    }
+
+    fun pushReplyTemplatesToGitHub(forceOverwrite: Boolean = false) {
+        val currentSettings = settings.value
+        viewModelScope.launch {
+            _replyTemplateUiState.value = ReplyTemplateUiState(isPushing = true)
+            when (val result = replyTemplateRepo.pushToGitHub(
+                rawRepoUrl = currentSettings.githubRepoUrl,
+                rawBranch = currentSettings.githubBranch,
+                rawToken = currentSettings.githubToken,
+                forceOverwrite = forceOverwrite
+            )) {
+                is ReplyTemplatePushResult.Success -> {
+                    val msg = if (result.createdNewFile) {
+                        "File templates/balasan.json dibuat di GitHub (${result.updatedState.templates.size} templat)."
+                    } else {
+                        "Templat berhasil dikirim ke GitHub (${result.updatedState.templates.size} templat)."
+                    }
+                    _replyTemplateUiState.value = ReplyTemplateUiState(infoMessage = msg)
+                    _toastMessage.value = msg
+                }
+                is ReplyTemplatePushResult.Conflict -> {
+                    _replyTemplateUiState.value = ReplyTemplateUiState(
+                        conflict = result.conflict
+                    )
+                }
+                is ReplyTemplatePushResult.Failure -> {
+                    _replyTemplateUiState.value = ReplyTemplateUiState(
+                        errorMessage = result.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun useGitHubTemplatesVersion() {
+        val conflict = _replyTemplateUiState.value.conflict ?: return
+        val currentSettings = settings.value
+        replyTemplateRepo.applyRemoteVersion(
+            remoteTemplates = conflict.remoteTemplates,
+            remoteSha = conflict.remoteSha,
+            repoUrl = currentSettings.githubRepoUrl,
+            branch = currentSettings.githubBranch,
+            remoteGroups = conflict.remoteGroups
+        )
+        val groupSuffix = if (conflict.remoteGroups.isNotEmpty()) ", ${conflict.remoteGroups.size} grup" else ""
+        val msg = if (conflict.remoteDeleted) {
+            "Mengikuti versi GitHub: file tidak ada, daftar lokal dikosongkan."
+        } else {
+            "Versi GitHub dipakai (${conflict.remoteTemplates.size} templat$groupSuffix)."
+        }
+        _replyTemplateUiState.value = ReplyTemplateUiState(infoMessage = msg)
+        _toastMessage.value = msg
+    }
+
+    fun dismissReplyTemplateConflict() {
+        _replyTemplateUiState.value = _replyTemplateUiState.value.copy(conflict = null)
+    }
+
+    fun dismissReplyTemplateMessages() {
+        _replyTemplateUiState.value = _replyTemplateUiState.value.copy(
+            errorMessage = null,
+            warningMessage = null,
+            infoMessage = null
+        )
     }
 
     fun setWaPersonalEnabled(enabled: Boolean) = prefsRepo.setWaPersonalEnabled(enabled)
@@ -894,6 +1118,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setChatListFilter(filter: ChatListFilter) {
+        _chatListFilter.value = filter
+    }
+
     fun setImportantStatusFilter(status: ImportantChatStatus?) {
         _importantStatusFilter.value = status
     }
@@ -908,23 +1136,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openImportantRoom(thread: ImportantChatThread) {
         _activeRoomSenderKey.value = thread.senderKey
-        val primaryChat = allImportantChats.value.firstOrNull { it.id == thread.primaryChatId }
+        val primaryChat = allImportantChats.value.firstOrNull { it.id == thread.primaryChatId && thread.primaryChatId > 0L }
             ?: allImportantChats.value.firstOrNull { it.senderKey == thread.senderKey }
-        if (primaryChat != null) {
-            openManualReply(primaryChat)
-        }
+        val roomEntity = primaryChat ?: ImportantChatEntity(
+            id = 0L,
+            senderKey = thread.senderKey,
+            timestamp = thread.lastTimestamp,
+            senderName = thread.senderName,
+            packageName = thread.packageName,
+            appLabel = thread.appLabel,
+            category = ImportantCategory.LAINNYA.name,
+            summary = thread.summary,
+            originalMessage = thread.originalMessageFallback,
+            botReply = "",
+            messageCount = thread.totalMessageCount,
+            status = ImportantChatStatus.SELESAI.name
+        )
+        openManualReply(roomEntity)
         viewModelScope.launch(Dispatchers.IO) {
             val senderChats = allImportantChats.value.filter { it.senderKey == thread.senderKey }
-            val recentLogs = logRepo.getRecentForSender(
-                senderName = thread.senderName,
-                packageName = thread.packageName,
-                limit = 10
-            )
-            importantChatRepo.ensureSeededForThread(
-                thread = thread,
-                logs = recentLogs,
-                chatsForSender = senderChats
-            )
+            if (senderChats.isNotEmpty()) {
+                val recentLogs = logRepo.getRecentForSender(
+                    senderName = thread.senderName,
+                    packageName = thread.packageName,
+                    limit = 10
+                )
+                importantChatRepo.ensureSeededForThread(
+                    thread = thread,
+                    logs = recentLogs,
+                    chatsForSender = senderChats
+                )
+            }
             importantChatRepo.markMessagesRead(thread.senderKey)
         }
     }
@@ -1017,7 +1259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ).sortedWith(compareBy({ it.timestamp }, { it.id }))
             }
             _manualReplyState.update { state ->
-                if (state.chat?.id == chat.id) {
+                if (state.chat?.senderKey == chat.senderKey && state.chat.id == chat.id) {
                     state.copy(
                         recentMessages = recent,
                         isLoadingHistory = false,
@@ -1130,7 +1372,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _manualReplyState.update { currentState ->
-                if (currentState.chat?.id != chat.id) return@update currentState
+                if (currentState.chat?.senderKey != chat.senderKey || currentState.chat.id != chat.id) {
+                    return@update currentState
+                }
                 when (outcome) {
                     is ManualDraftOutcome.Success -> {
                         val cleanedDraft = ManualReplyHelper.sanitizeDraft(outcome.reply.replyText)
@@ -1184,14 +1428,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.filterEngine.recordReplySent(chat.packageName, chat.senderName, safeDraft)
                 val queueKey = container.replyQueueScheduler.buildSenderKey(chat.packageName, chat.senderName)
                 container.cancelPendingReply(queueKey)
-                importantChatRepo.updateStatus(chat.id, ImportantChatStatus.DIPROSES)
+                if (chat.id > 0L) {
+                    importantChatRepo.updateStatus(chat.id, ImportantChatStatus.DIPROSES)
+                }
+                val isGroupThread = activeRoomThread.value?.takeIf { it.senderKey == chat.senderKey }?.isGroup
+                    ?: chat.senderKey.contains("|${ImportantChatRepository.GROUP_KEY_PREFIX}")
                 importantChatRepo.recordMessage(
                     senderKey = chat.senderKey,
                     packageName = chat.packageName,
                     senderName = chat.senderName,
                     text = safeDraft,
                     origin = ChatMessageOrigin.ME,
-                    isRead = true
+                    isRead = true,
+                    isGroup = isGroupThread
                 )
 
                 val latestIncoming = chat.originalMessage.lines()
@@ -1209,18 +1458,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         providerName = state.lastDraftProvider.ifBlank { "Manual" },
                         modelId = state.lastDraftModelId.ifBlank { "manual_reply" },
                         status = LogStatus.SENT.name,
-                        reason = "Balasan manual dari Chat Penting (${state.selectedStyle.label}$backupNote)",
+                        reason = if (chat.id > 0L) {
+                            "Balasan manual dari Chat Penting (${state.selectedStyle.label}$backupNote)"
+                        } else {
+                            "Balasan manual dari Pesan (${state.selectedStyle.label}$backupNote)"
+                        },
                         latencyMs = state.lastDraftLatencyMs,
                         isSimulated = false
                     )
                 )
                 container.diagnosticsTracker.record(
                     DiagnosticStage.SENT,
-                    "Balasan manual Chat Penting terkirim (${state.selectedStyle.label}$backupNote)",
+                    "Balasan manual terkirim (${state.selectedStyle.label}$backupNote)",
                     packageName = chat.packageName,
                     sender = chat.senderName
                 )
-                _toastMessage.value = "Balasan terkirim ke ${chat.senderName}. Status diubah jadi Diproses."
+                val displayName = if (isGroupThread) {
+                    chat.senderName
+                } else {
+                    AllowedContactHelper.displayNameFor(chat.senderName, settings.value.allowedContacts)
+                }
+                _toastMessage.value = if (chat.id > 0L) {
+                    "Balasan terkirim ke $displayName. Status diubah jadi Diproses."
+                } else {
+                    "Balasan terkirim ke $displayName."
+                }
                 if (_activeRoomSenderKey.value == chat.senderKey) {
                     _manualReplyState.update {
                         it.copy(
@@ -1240,28 +1502,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     dismissManualReply()
                 }
             } else {
-                ManualReplyHelper.copyToClipboard(context, safeDraft)
+                val cleanDraft = OwnerHandoffManager.stripAdminTagsOnly(safeDraft)
                 val phone = container.replyActionStore.getPhoneNumber(chat.packageName, chat.senderName)
-                val openIntent = ManualReplyHelper.buildWhatsAppOpenIntent(
-                    packageName = chat.packageName,
-                    phoneNumber = phone,
-                    packageManager = context.packageManager
+                val displayName = AllowedContactHelper.displayNameFor(
+                    chat.senderName,
+                    settings.value.allowedContacts
                 )
-                val opened = if (openIntent != null) {
-                    runCatching {
-                        context.startActivity(openIntent)
-                        true
-                    }.getOrDefault(false)
-                } else {
-                    false
-                }
+                val latestIncoming = chat.originalMessage.lines()
+                    .map { it.trim() }
+                    .lastOrNull { it.isNotEmpty() }
+                    ?: chat.originalMessage.trim()
+                val backupNote = if (state.usedBackup) " · via cadangan" else ""
+
+                logRepo.insert(
+                    ReplyLogEntity(
+                        packageName = chat.packageName,
+                        appLabel = chat.appLabel,
+                        senderName = chat.senderName,
+                        incomingMessage = latestIncoming,
+                        replyMessage = cleanDraft,
+                        providerName = state.lastDraftProvider.ifBlank { "Manual" },
+                        modelId = state.lastDraftModelId.ifBlank { "manual_reply" },
+                        status = LogStatus.FAILED.name,
+                        reason = "Balasan manual gagal kirim langsung (${state.selectedStyle.label}$backupNote)",
+                        latencyMs = state.lastDraftLatencyMs,
+                        isSimulated = false
+                    )
+                )
+                OwnerAlertNotifier.notifySendFailed(
+                    context = container.appContext,
+                    senderKey = chat.senderKey,
+                    displayName = displayName,
+                    rawSenderName = chat.senderName,
+                    packageName = chat.packageName,
+                    replyText = cleanDraft,
+                    reason = "Balasan manual gagal dikirim langsung."
+                )
+
+                val openResult = ManualReplyHelper.openAndPasteReply(
+                    activityContext = context,
+                    packageName = chat.packageName,
+                    senderName = chat.senderName,
+                    replyText = cleanDraft,
+                    replyActionStore = container.replyActionStore
+                )
                 val notice = when {
-                    opened && !phone.isNullOrBlank() ->
-                        "Belum terkirim — draf disalin dan chat WhatsApp nomor tersebut dibuka. Tempel lalu kirim secara manual."
-                    opened ->
-                        "Belum terkirim — draf sudah disalin dan WhatsApp dibuka. Tempel lalu kirim secara manual."
+                    openResult.target == com.example.service.OpenPasteTarget.WA_ME_PREFILLED && !phone.isNullOrBlank() ->
+                        "Belum terkirim — teks disalin dan chat WhatsApp nomor tersebut dibuka dengan teks terisi. Tempel jika perlu lalu kirim manual."
+                    openResult.target == com.example.service.OpenPasteTarget.CONTENT_INTENT ->
+                        "Belum terkirim — teks disalin dan chat asli dibuka. Tempel lalu kirim secara manual."
+                    openResult.target == com.example.service.OpenPasteTarget.WHATSAPP_APP ->
+                        "Belum terkirim — teks disalin dan WhatsApp dibuka. Tempel lalu kirim secara manual."
                     else ->
-                        "Belum terkirim — draf sudah disalin, tetapi WhatsApp gagal dibuka."
+                        "Belum terkirim — teks sudah disalin, tetapi WhatsApp gagal dibuka."
                 }
                 container.diagnosticsTracker.record(
                     DiagnosticStage.ERROR,
@@ -1279,6 +1572,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun openAndPasteFromRoom(activityContext: Context, thread: ImportantChatThread) {
+        val rawDraft = _manualReplyState.value.draftText
+        val cleanDraft = OwnerHandoffManager.stripAdminTagsOnly(ManualReplyHelper.sanitizeDraft(rawDraft))
+        if (cleanDraft.isEmpty()) {
+            _manualReplyState.update { it.copy(errorMessage = "Draf balasan masih kosong.") }
+            return
+        }
+        val openResult = ManualReplyHelper.openAndPasteReply(
+            activityContext = activityContext,
+            packageName = thread.packageName,
+            senderName = thread.senderName,
+            replyText = cleanDraft,
+            replyActionStore = container.replyActionStore
+        )
+        val notice = when (openResult.target) {
+            com.example.service.OpenPasteTarget.WA_ME_PREFILLED ->
+                "Teks disalin dan chat nomor tersebut dibuka dengan teks terisi. Tempel jika perlu lalu kirim."
+            com.example.service.OpenPasteTarget.CONTENT_INTENT ->
+                "Teks disalin dan chat asli dibuka. Tempel lalu kirim secara manual."
+            com.example.service.OpenPasteTarget.WHATSAPP_APP ->
+                "Teks disalin dan aplikasi tujuan dibuka. Tempel lalu kirim secara manual."
+            com.example.service.OpenPasteTarget.NONE ->
+                "Teks sudah disalin, tetapi aplikasi tujuan gagal dibuka."
+        }
+        _toastMessage.value = notice
+        _manualReplyState.update { it.copy(warningMessage = notice, errorMessage = null) }
     }
 
     fun setLogFilter(filter: LogFilter) {

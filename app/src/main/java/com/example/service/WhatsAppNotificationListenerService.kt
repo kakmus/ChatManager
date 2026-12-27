@@ -11,6 +11,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import com.example.BalasAiApplication
+import com.example.data.AllowedContactHelper
+import com.example.data.ImportantChatRepository
 import com.example.data.ReplyLogEntity
 import com.example.data.ServiceTicketRepository
 import com.example.model.ChatMessageOrigin
@@ -20,6 +22,7 @@ import com.example.model.ReplyMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -144,36 +147,64 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        // Simpan aksi balas terakhir di memori untuk tombol "Balas" manual di Chat Penting
-        if (!extracted.isSelfSent && replyAction != null) {
-            val phoneHint = extractPhoneHintFromNotification(notification)
-            container.replyActionStore.put(
-                packageName = pkg,
-                senderName = extracted.senderName,
-                action = replyAction,
-                phoneNumber = phoneHint
-            )
+        val isGroupMsg = extracted.isGroupConversation
+        val threadDisplayName = if (isGroupMsg) {
+            extracted.conversationTitle.ifBlank { rawConversationTitle }.ifBlank { extracted.senderName }
+        } else {
+            extracted.senderName
+        }
+        val threadSenderKey = if (isGroupMsg) {
+            ImportantChatRepository.buildGroupThreadKey(pkg, threadDisplayName)
+        } else {
+            OwnerHandoffManager.buildSenderKey(pkg, extracted.senderName)
+        }
+        val memberSenderName = if (isGroupMsg) extracted.senderName else ""
+
+        // Simpan aksi balas terakhir dan contentIntent notifikasi asli di memori untuk
+        // tombol "Balas" manual di ruang chat serta tombol "Buka & tempel" saat gagal kirim.
+        if (!extracted.isSelfSent) {
+            val phoneHint = if (isGroupMsg) null else extractPhoneHintFromNotification(notification)
+            if (replyAction != null) {
+                container.replyActionStore.put(
+                    packageName = pkg,
+                    senderName = threadDisplayName,
+                    action = replyAction,
+                    phoneNumber = phoneHint,
+                    contentIntent = notification.contentIntent
+                )
+            } else {
+                container.replyActionStore.putContentIntent(
+                    packageName = pkg,
+                    senderName = threadDisplayName,
+                    contentIntent = notification.contentIntent,
+                    phoneNumber = phoneHint
+                )
+            }
         }
 
-        // Catat semua pesan masuk dari pengirim yang sudah ada di Chat Penting (termasuk saat bot dijeda)
-        // Pada Mode Manual pencatatan dilakukan terpusat setelah filter agar tidak terjadi duplikasi/race.
-        if (settings.replyMode != ReplyMode.MANUAL && !extracted.isSelfSent && !extracted.isGroupConversation) {
-            val importantKey = OwnerHandoffManager.buildSenderKey(pkg, extracted.senderName)
-            serviceScope.launch {
-                val tracked = container.importantChatRepository.hasUnresolvedBySenderKey(importantKey) ||
-                    container.ownerHandoffManager.isPaused(importantKey)
-                if (tracked) {
-                    container.importantChatRepository.recordMessage(
-                        senderKey = importantKey,
-                        packageName = pkg,
-                        senderName = extracted.senderName,
-                        text = extracted.messageText,
-                        origin = ChatMessageOrigin.CUSTOMER,
-                        sourceTimestampMs = extracted.messageTimestamp,
-                        isRead = false
-                    )
-                }
+        // Catat SEMUA pesan masuk (termasuk kontak di luar daftar, grup, saat bot mati, dan semua mode)
+        // SEBELUM evaluasi filter. Lewati ringkasan sistem dan pesan sendiri.
+        // Tidak mengubah keputusan filter maupun mengirim notifikasi prioritas untuk chat biasa.
+        val shouldRecordMessage = !extracted.isSummaryNotification &&
+            !extracted.isSelfSent &&
+            extracted.messageText.isNotBlank() &&
+            !container.filterEngine.isGenericSummaryText(extracted.messageText)
+        val recordIncomingDeferred = if (shouldRecordMessage) {
+            serviceScope.async {
+                container.importantChatRepository.recordMessage(
+                    senderKey = threadSenderKey,
+                    packageName = pkg,
+                    senderName = threadDisplayName,
+                    text = extracted.messageText,
+                    origin = ChatMessageOrigin.CUSTOMER,
+                    sourceTimestampMs = extracted.messageTimestamp,
+                    isRead = false,
+                    isGroup = isGroupMsg,
+                    memberSenderName = memberSenderName
+                )
             }
+        } else {
+            null
         }
 
         // Always log RECEIVED before filter decisions so users know OS delivered the event
@@ -268,15 +299,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             }
 
             serviceScope.launch {
-                val isNewMessage = container.importantChatRepository.recordMessage(
-                    senderKey = manualKey,
-                    packageName = pkg,
-                    senderName = extracted.senderName,
-                    text = extracted.messageText,
-                    origin = ChatMessageOrigin.CUSTOMER,
-                    sourceTimestampMs = extracted.messageTimestamp,
-                    isRead = false
-                )
+                val isNewMessage = recordIncomingDeferred?.await() ?: false
                 if (!isNewMessage) {
                     diag.record(
                         DiagnosticStage.DEDUPED,
@@ -513,13 +536,33 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                         messageCount = upsert.messageCount,
                         summary = upsert.summary
                     )
+                    if (!sent && fixedReply.isNotBlank()) {
+                        val displayName = AllowedContactHelper.displayNameFor(
+                            extracted.senderName,
+                            settings.allowedContacts
+                        )
+                        OwnerAlertNotifier.notifySendFailed(
+                            context = applicationContext,
+                            senderKey = handoffKey,
+                            displayName = displayName,
+                            rawSenderName = extracted.senderName,
+                            packageName = pkg,
+                            replyText = fixedReply,
+                            reason = if (replyAction == null) {
+                                "Aksi balas cepat (RemoteInput) tidak tersedia."
+                            } else {
+                                "Gagal mengirim balasan melalui RemoteInput."
+                            }
+                        )
+                    }
+                    val safeLoggedReply = OwnerHandoffManager.stripAdminTagsOnly(fixedReply)
                     container.replyLogRepository.insert(
                         ReplyLogEntity(
                             packageName = pkg,
                             appLabel = MessageFilterEngine.appLabelFor(pkg),
                             senderName = extracted.senderName,
                             incomingMessage = extracted.messageText,
-                            replyMessage = if (sent) fixedReply else "",
+                            replyMessage = safeLoggedReply,
                             status = if (sent) LogStatus.SENT.name else LogStatus.FAILED.name,
                             reason = if (sent) {
                                 "Serahkan ke owner (frasa: $matchedPhrase · jeda $pauseMinutes mnt)"
@@ -694,7 +737,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                     isGroupConversation = isGroupFlag || filterEngine.looksLikeGroupTitle(rawSender, conversationTitle),
                     isSummaryNotification = false,
                     isSelfSent = isSelf,
-                    messageTimestamp = latest.timestamp
+                    messageTimestamp = latest.timestamp,
+                    conversationTitle = conversationTitle.orEmpty().trim()
                 )
             }
         }
@@ -718,7 +762,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             senderName = sender,
             messageText = text,
             isGroupConversation = isGroupExtra || filterEngine.looksLikeGroupTitle(rawTitle, conversationTitle),
-            isSummaryNotification = false
+            isSummaryNotification = false,
+            conversationTitle = conversationTitle.orEmpty().trim()
         )
     }
 

@@ -110,12 +110,18 @@ import com.example.model.GitHubSyncUiState
 import com.example.model.PromptPresets
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
+import com.example.model.ReplyTemplateGroupValidationResult
+import com.example.model.ReplyTemplateLocalState
+import com.example.model.ReplyTemplateUiState
+import com.example.model.ReplyTemplateValidationResult
 import com.example.ui.components.AllowedContactsSection
 import com.example.ui.components.BackgroundResilienceCard
 import com.example.ui.components.BackupApiKeyCard
 import com.example.ui.components.GitHubSourceCard
 import com.example.ui.components.IncomingRecorderCard
 import com.example.ui.components.OwnerHandoffCard
+import com.example.ui.components.ReplyTemplateShortcutCard
+import com.example.ui.components.ReplyTemplatesScreen
 import com.example.ui.components.SectionCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ServiceTicketCard
@@ -190,6 +196,31 @@ fun SettingsScreen(
     onToggleRecordIncoming: (Boolean) -> Unit = {},
     onExportIncomingRecords: (Context, Boolean) -> Unit = { _, _ -> },
     onClearIncomingRecords: () -> Unit = {},
+    replyTemplateState: ReplyTemplateLocalState = ReplyTemplateLocalState(),
+    replyTemplateUiState: ReplyTemplateUiState = ReplyTemplateUiState(),
+    onAddReplyTemplate: (id: String, title: String, reply: String, enabled: Boolean, groupId: String?) -> ReplyTemplateValidationResult = { _, _, _, _, _ ->
+        ReplyTemplateValidationResult(isValid = false)
+    },
+    onUpdateReplyTemplate: (originalId: String, newId: String, title: String, reply: String, enabled: Boolean, groupId: String?) -> ReplyTemplateValidationResult = { _, _, _, _, _, _ ->
+        ReplyTemplateValidationResult(isValid = false)
+    },
+    onToggleReplyTemplateEnabled: (id: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onDeleteReplyTemplate: (id: String) -> Unit = {},
+    onDuplicateReplyTemplate: (id: String) -> Unit = {},
+    onMoveReplyTemplatesToGroup: (templateIds: Set<String>, targetGroupId: String?) -> Unit = { _, _ -> },
+    onAddReplyTemplateGroup: (name: String) -> ReplyTemplateGroupValidationResult = {
+        ReplyTemplateGroupValidationResult(isValid = false)
+    },
+    onRenameReplyTemplateGroup: (groupId: String, newName: String) -> ReplyTemplateGroupValidationResult = { _, _ ->
+        ReplyTemplateGroupValidationResult(isValid = false)
+    },
+    onMoveReplyTemplateGroup: (groupId: String, moveUp: Boolean) -> Unit = { _, _ -> },
+    onDeleteReplyTemplateGroup: (groupId: String) -> Unit = {},
+    onSyncReplyTemplates: () -> Unit = {},
+    onPushReplyTemplates: (forceOverwrite: Boolean) -> Unit = {},
+    onUseGitHubTemplatesVersion: () -> Unit = {},
+    onDismissReplyTemplateConflict: () -> Unit = {},
+    onDismissReplyTemplateMessages: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -211,10 +242,15 @@ fun SettingsScreen(
     var showResetLogsDialog by remember { mutableStateOf(false) }
     var showComposedPreview by rememberSaveable { mutableStateOf(false) }
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var showReplyTemplates by rememberSaveable { mutableStateOf(false) }
     var pendingReplyMode by remember { mutableStateOf<ReplyMode?>(null) }
 
-    BackHandler(enabled = selectedCategory != null) {
-        selectedCategory = null
+    BackHandler(enabled = showReplyTemplates || selectedCategory != null) {
+        if (showReplyTemplates) {
+            showReplyTemplates = false
+        } else {
+            selectedCategory = null
+        }
     }
 
     val rulesFilePicker = rememberLauncherForActivityResult(
@@ -335,6 +371,8 @@ fun SettingsScreen(
     }
     val rulesParts = buildList {
         if (settings.githubSourceEnabled) add("GitHub aktif")
+        if (replyTemplateState.hasUnsentChanges) add("Templat belum dikirim")
+        else if (replyTemplateState.templates.isNotEmpty()) add("${replyTemplateState.templates.size} templat")
         if (settings.hasActiveFileRules) add("File aturan aktif")
         add("Data servis ${if (settings.serviceTicketEnabled) "ON" else "OFF"}")
     }
@@ -359,6 +397,33 @@ fun SettingsScreen(
         !isIgnoringBatteryOptimizations -> "Optimasi baterai masih aktif"
         isKeystoreEncrypted -> "Latar belakang siap · Terenkripsi"
         else -> "Latar belakang siap"
+    }
+
+    if (showReplyTemplates) {
+        ReplyTemplatesScreen(
+            settings = settings,
+            templateState = replyTemplateState,
+            uiState = replyTemplateUiState,
+            onBack = { showReplyTemplates = false },
+            onAddTemplate = onAddReplyTemplate,
+            onUpdateTemplate = onUpdateReplyTemplate,
+            onToggleEnabled = onToggleReplyTemplateEnabled,
+            onDeleteTemplate = onDeleteReplyTemplate,
+            onDuplicateTemplate = onDuplicateReplyTemplate,
+            onMoveTemplatesToGroup = onMoveReplyTemplatesToGroup,
+            onAddGroup = onAddReplyTemplateGroup,
+            onRenameGroup = onRenameReplyTemplateGroup,
+            onMoveGroup = onMoveReplyTemplateGroup,
+            onDeleteGroup = onDeleteReplyTemplateGroup,
+            onSync = onSyncReplyTemplates,
+            onPush = { onPushReplyTemplates(false) },
+            onUseGitHubVersion = onUseGitHubTemplatesVersion,
+            onOverwriteWithPhone = { onPushReplyTemplates(true) },
+            onDismissConflict = onDismissReplyTemplateConflict,
+            onDismissMessages = onDismissReplyTemplateMessages,
+            modifier = modifier
+        )
+        return
     }
 
     AnimatedContent(
@@ -1231,6 +1296,14 @@ fun SettingsScreen(
                 onSelectAllCategory = onSelectAllGitHubCategory,
                 onClearLocalData = onClearGitHubLocalData,
                 onDismissMessages = onDismissGitHubMessages
+            )
+        }
+
+        // Section 3b-1: Templat Balasan (templates/balasan.json)
+        item {
+            ReplyTemplateShortcutCard(
+                templateState = replyTemplateState,
+                onOpenTemplates = { showReplyTemplates = true }
             )
         }
 
