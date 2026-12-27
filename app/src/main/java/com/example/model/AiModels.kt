@@ -117,6 +117,11 @@ enum class LogStatus {
     }
 }
 
+data class AllowedContact(
+    val identifier: String,
+    val alias: String = ""
+)
+
 data class AppSettings(
     val isEnabled: Boolean = false,
     val apiKey: String = "",
@@ -136,6 +141,9 @@ data class AppSettings(
     val cooldownSeconds: Int = 30,
     val replyLength: ReplyLength = ReplyLength.NORMAL,
     val excludedContacts: String = "",
+    val onlyAllowedEnabled: Boolean = false,
+    val allowedContacts: List<AllowedContact> = emptyList(),
+    val recordIncomingEnabled: Boolean = false,
     val githubSourceEnabled: Boolean = false,
     val githubRepoUrl: String = "",
     val githubBranch: String = "",

@@ -1,5 +1,6 @@
 package com.example.service
 
+import com.example.data.AllowedContactHelper
 import com.example.model.AppSettings
 import com.example.model.ReplyMode
 import java.util.concurrent.ConcurrentHashMap
@@ -81,6 +82,17 @@ class MessageFilterEngine(
             if (excludedTokens.any { senderLower.contains(it) }) {
                 return FilterDecision.Skip("Kontak dikecualikan", shouldLog = true, code = "EXCLUDED")
             }
+        }
+
+        // Allowlist check (after excludedContacts; empty list blocks everyone)
+        if (settings.onlyAllowedEnabled &&
+            !AllowedContactHelper.isAllowed(sender, settings.allowedContacts)
+        ) {
+            return FilterDecision.Skip(
+                "Pengirim tidak ada di daftar yang diizinkan",
+                shouldLog = true,
+                code = "NOT_ALLOWED"
+            )
         }
 
         // Group chat filter

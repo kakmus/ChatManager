@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="balasai_secure_prefs.xml" />
     <exclude domain="file" path="github_sources" />
+    <exclude domain="file" path="incoming_debug_logs" />
 </full-backup-content>

@@ -22,9 +22,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -59,9 +61,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AllowedContactHelper
 import com.example.data.ReplyLogEntity
+import com.example.model.AllowedContact
 import com.example.model.LogStatus
 import com.example.service.PendingQueueItem
+import com.example.ui.components.AllowedContactDialog
 import com.example.ui.components.StatusPill
 import com.example.viewmodel.LogFilter
 import kotlinx.coroutines.delay
@@ -81,9 +86,12 @@ fun HistoryScreen(
     onCancelPending: (String) -> Unit,
     onDeleteLog: (Long) -> Unit,
     onClearAll: () -> Unit,
+    allowedContacts: List<AllowedContact> = emptyList(),
+    onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
     modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
+    var pendingAddIdentifier by remember { mutableStateOf<String?>(null) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeQueue.isNotEmpty()) {
@@ -119,6 +127,25 @@ fun HistoryScreen(
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    pendingAddIdentifier?.let { identifier ->
+        AllowedContactDialog(
+            title = stringResource(R.string.allowed_add_title),
+            initialIdentifier = identifier,
+            initialAlias = "",
+            existingContacts = allowedContacts,
+            editingIdentifier = null,
+            onDismiss = { pendingAddIdentifier = null },
+            onConfirm = { id, alias ->
+                if (onAddAllowedContact(id, alias)) {
+                    pendingAddIdentifier = null
+                    true
+                } else {
+                    false
                 }
             }
         )
@@ -234,10 +261,19 @@ fun HistoryScreen(
             ) {
                 items(logs, key = { it.id }) { log ->
                     val pendingItem = pendingByRowId[log.id]
+                    val displayName = remember(log.senderName, allowedContacts) {
+                        AllowedContactHelper.displayNameFor(log.senderName, allowedContacts)
+                    }
+                    val isAlreadyAllowed = remember(log.senderName, allowedContacts) {
+                        AllowedContactHelper.isInList(log.senderName, allowedContacts)
+                    }
                     LogEntryCard(
                         log = log,
+                        displaySenderName = displayName,
+                        isInAllowedList = isAlreadyAllowed,
                         pendingItem = pendingItem,
                         nowMs = nowMs,
+                        onAddToAllowedList = { pendingAddIdentifier = log.senderName },
                         onCancelPending = { pendingItem?.let { onCancelPending(it.senderKey) } },
                         onDelete = { onDeleteLog(log.id) }
                     )
@@ -300,8 +336,11 @@ private fun EmptyHistoryState(
 @Composable
 private fun LogEntryCard(
     log: ReplyLogEntity,
+    displaySenderName: String,
+    isInAllowedList: Boolean,
     pendingItem: PendingQueueItem?,
     nowMs: Long,
+    onAddToAllowedList: () -> Unit,
     onCancelPending: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -369,14 +408,14 @@ private fun LogEntryCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = log.senderName.take(1).uppercase().ifBlank { "?" },
+                            text = displaySenderName.take(1).uppercase().ifBlank { "?" },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Column {
                         Text(
-                            text = log.senderName,
+                            text = displaySenderName,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -529,6 +568,36 @@ private fun LogEntryCard(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+
+            if (!log.isSimulated && log.senderName.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isInAllowedList) {
+                        StatusPill(
+                            text = stringResource(R.string.allowed_in_list_badge),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            leadingIcon = Icons.Filled.Check
+                        )
+                    } else {
+                        TextButton(
+                            onClick = onAddToAllowedList,
+                            modifier = Modifier.testTag("history_add_allowed_${log.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.allowed_add_from_history))
+                        }
                     }
                 }
             }

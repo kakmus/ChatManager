@@ -227,4 +227,49 @@
     <string name="diag_stat_detected">Terdeteksi</string>
     <string name="diag_stat_queued">Antrean</string>
     <string name="diag_stat_skipped">Di-skip</string>
+
+    <!-- Allowlist: Balas Hanya ke Daftar -->
+    <string name="allowed_title">Balas hanya ke daftar</string>
+    <string name="allowed_desc">Jika aktif, bot hanya membalas otomatis kontak dalam daftar ini. Daftar kosong berarti tidak membalas siapa pun. Kontak dikecualikan dan abaikan grup tetap berlaku.</string>
+    <string name="allowed_empty_warning">Daftar masih kosong — tidak ada pesan yang akan dibalas otomatis saat sakelar ini aktif.</string>
+    <string name="allowed_add_btn">Tambah kontak</string>
+    <string name="allowed_add_title">Tambah ke Daftar</string>
+    <string name="allowed_edit_title">Edit Kontak Daftar</string>
+    <string name="allowed_identifier_label">Nama / Nomor di Notifikasi WA</string>
+    <string name="allowed_identifier_hint">Contoh: Budi Santoso atau 0812-3456-7890</string>
+    <string name="allowed_alias_label">Alias di aplikasi (opsional)</string>
+    <string name="allowed_alias_hint">Contoh: Pelanggan VIP</string>
+    <string name="allowed_alias_note">Pencocokan hanya memakai nama/nomor asli (bukan alias). Alias hanya untuk tampilan di aplikasi dan tidak mengubah kontak HP, database, atau pesan ke AI.</string>
+    <string name="allowed_empty_error">Nama atau nomor tidak boleh kosong.</string>
+    <string name="allowed_duplicate_error">Kontak dengan nama atau nomor ini sudah ada di daftar.</string>
+    <string name="allowed_count_format">%1$d kontak di daftar</string>
+    <string name="allowed_in_list_badge">Di daftar</string>
+    <string name="allowed_add_from_history">Tambah ke daftar</string>
+    <string name="allowed_delete_confirm_title">Hapus dari Daftar?</string>
+    <string name="allowed_delete_confirm_desc">Hapus %1$s dari daftar balas otomatis?</string>
+    <string name="allowed_cd_edit">Edit kontak</string>
+    <string name="allowed_cd_delete">Hapus kontak dari daftar</string>
+    <string name="allowed_added_toast">Ditambahkan ke daftar balas otomatis.</string>
+    <string name="allowed_updated_toast">Kontak daftar diperbarui.</string>
+    <string name="allowed_removed_toast">Kontak dihapus dari daftar.</string>
+
+    <!-- Developer Incoming Message Recorder -->
+    <string name="recorder_section_title">Rekam Pesan Masuk (Pengembangan)</string>
+    <string name="recorder_switch_title">Rekam pesan masuk</string>
+    <string name="recorder_switch_desc">Catat semua notifikasi WhatsApp &amp; WA Business yang diterima listener (termasuk yang dilewati) ke file JSONL lokal.</string>
+    <string name="recorder_count_format">%1$d / %2$d rekaman</string>
+    <string name="recorder_privacy_note">Disimpan lokal terpisah dari database, dikecualikan dari backup Android, tidak memuat API key/token, dan tidak dikirim ke server.</string>
+    <string name="recorder_export_btn">Ekspor</string>
+    <string name="recorder_clear_btn">Hapus semua</string>
+    <string name="recorder_export_dialog_title">Ekspor Rekaman JSONL</string>
+    <string name="recorder_export_dialog_desc">Bagikan file rekaman lokal melalui menu berbagi Android.</string>
+    <string name="recorder_mask_title">Samarkan data</string>
+    <string name="recorder_mask_desc">Ubah pengirim menjadi Kontak-1, Kontak-2 secara konsisten dan samarkan nomor telepon di judul serta isi pesan.</string>
+    <string name="recorder_export_confirm">Bagikan</string>
+    <string name="recorder_clear_confirm_title">Hapus Semua Rekaman?</string>
+    <string name="recorder_clear_confirm_desc">File rekaman pesan masuk JSONL akan dihapus permanen dari perangkat ini.</string>
+    <string name="recorder_share_title">Ekspor rekaman pesan masuk</string>
+    <string name="recorder_exported_empty">Belum ada rekaman untuk diekspor.</string>
+    <string name="recorder_cleared_toast">Semua rekaman pesan masuk dihapus.</string>
+    <string name="recorder_export_failed_toast">Gagal mengekspor rekaman: %1$s</string>
 </resources>

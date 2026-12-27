@@ -57,8 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AllowedContactHelper
 import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
+import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
 import com.example.model.ImportantCategory
 import com.example.model.ImportantChatStatus
@@ -97,6 +99,7 @@ fun ImportantChatScreen(
     onResumeBot: (senderKey: String, senderName: String) -> Unit,
     onDeleteRoom: (String) -> Unit,
     onInfoMessage: (String) -> Unit,
+    allowedContacts: List<AllowedContact> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(pendingOpenChatId, threads) {
@@ -123,6 +126,7 @@ fun ImportantChatScreen(
             onResumeBot = { onResumeBot(activeRoomThread.senderKey, activeRoomThread.senderName) },
             onDeleteThread = { onDeleteRoom(activeRoomThread.senderKey) },
             onInfoMessage = onInfoMessage,
+            allowedContacts = allowedContacts,
             modifier = modifier
         )
         return
@@ -228,8 +232,10 @@ fun ImportantChatScreen(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(threads, key = { it.senderKey }) { thread ->
+                    val displayName = AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
                     ChatThreadListRow(
                         thread = thread,
+                        displayName = displayName,
                         isPaused = thread.senderKey in pausedSenderKeys,
                         onClick = { onOpenRoom(thread) }
                     )
@@ -246,6 +252,7 @@ fun ImportantChatScreen(
 @Composable
 private fun ChatThreadListRow(
     thread: ImportantChatThread,
+    displayName: String,
     isPaused: Boolean,
     onClick: () -> Unit
 ) {
@@ -268,7 +275,7 @@ private fun ChatThreadListRow(
             .testTag("important_thread_row_${thread.primaryChatId}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SenderInitialAvatar(name = thread.senderName, sizeDp = 48)
+        SenderInitialAvatar(name = displayName, sizeDp = 48)
         Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier.weight(1f),
@@ -280,7 +287,7 @@ private fun ChatThreadListRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = thread.senderName,
+                    text = displayName,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = if (hasUnread || isUrgent) FontWeight.Bold else FontWeight.SemiBold
                     ),

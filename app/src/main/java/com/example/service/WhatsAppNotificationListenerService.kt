@@ -85,9 +85,29 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
         val isSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         val replyAction = findReplyAction(notification)
+        val rawTitleExtra = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawConversationTitle = extractConversationTitle(notification)
+        val rawIsGroupExtra = notification.extras?.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ?: false
         val extracted = extractMessage(notification, pkg, container.filterEngine)
 
         if (isSummary) {
+            if (settings.recordIncomingEnabled) {
+                container.incomingMessageRecorder.recordAsync(
+                    IncomingDebugRecord(
+                        packageName = pkg,
+                        sender = extracted?.senderName ?: rawTitleExtra,
+                        conversationTitle = rawConversationTitle,
+                        message = extracted?.messageText.orEmpty(),
+                        isGroup = extracted?.isGroupConversation ?: rawIsGroupExtra,
+                        isSummary = true,
+                        isSelfSent = extracted?.isSelfSent ?: false,
+                        hasReplyAction = replyAction != null,
+                        filterDecision = "SKIP",
+                        filterCode = "FLAG_GROUP_SUMMARY",
+                        filterReason = "Ringkasan grup (FLAG_GROUP_SUMMARY) dilewati"
+                    )
+                )
+            }
             diag.record(
                 DiagnosticStage.FILTER_SKIP,
                 "Ringkasan grup (FLAG_GROUP_SUMMARY) dilewati",
@@ -98,6 +118,24 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         }
 
         if (extracted == null) {
+            if (settings.recordIncomingEnabled) {
+                val rawFallbackText = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                container.incomingMessageRecorder.recordAsync(
+                    IncomingDebugRecord(
+                        packageName = pkg,
+                        sender = rawTitleExtra,
+                        conversationTitle = rawConversationTitle,
+                        message = rawFallbackText,
+                        isGroup = rawIsGroupExtra,
+                        isSummary = false,
+                        isSelfSent = false,
+                        hasReplyAction = replyAction != null,
+                        filterDecision = "SKIP",
+                        filterCode = "EMPTY_EXTRACTION",
+                        filterReason = "Ekstraksi kosong (title/text tidak terbaca)"
+                    )
+                )
+            }
             diag.record(
                 DiagnosticStage.FILTER_SKIP,
                 "Ekstraksi kosong (title/text tidak terbaca)",
@@ -148,6 +186,28 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         )
 
         val decision = container.filterEngine.evaluate(extracted, settings)
+        if (settings.recordIncomingEnabled) {
+            val (decisionLabel, decisionCode, decisionReason) = when (decision) {
+                FilterDecision.Allow -> Triple("ALLOW", "ALLOW", "Lolos filter")
+                is FilterDecision.Skip -> Triple("SKIP", decision.code, decision.reason)
+            }
+            container.incomingMessageRecorder.recordAsync(
+                IncomingDebugRecord(
+                    timestamp = extracted.messageTimestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    packageName = pkg,
+                    sender = extracted.senderName,
+                    conversationTitle = rawConversationTitle,
+                    message = extracted.messageText,
+                    isGroup = extracted.isGroupConversation,
+                    isSummary = extracted.isSummaryNotification,
+                    isSelfSent = extracted.isSelfSent,
+                    hasReplyAction = replyAction != null,
+                    filterDecision = decisionLabel,
+                    filterCode = decisionCode,
+                    filterReason = decisionReason
+                )
+            )
+        }
         when (decision) {
             is FilterDecision.Skip -> {
                 diag.record(
@@ -660,6 +720,19 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             isGroupConversation = isGroupExtra || filterEngine.looksLikeGroupTitle(rawTitle, conversationTitle),
             isSummaryNotification = false
         )
+    }
+
+    private fun extractConversationTitle(notification: Notification): String {
+        val messagingStyle = runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        }.getOrNull()
+        val styleTitle = messagingStyle?.conversationTitle?.toString()?.trim().orEmpty()
+        if (styleTitle.isNotEmpty()) return styleTitle
+        return notification.extras
+            ?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
     }
 
     private fun findReplyAction(notification: Notification): Notification.Action? {

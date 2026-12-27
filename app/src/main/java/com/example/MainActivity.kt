@@ -195,6 +195,7 @@ private fun BalasAiApp(
     val isIgnoringBatteryOptimizations by viewModel.isIgnoringBatteryOptimizations.collectAsStateWithLifecycle()
     val diagnosticEvents by viewModel.diagnosticEvents.collectAsStateWithLifecycle()
     val diagnosticCounters by viewModel.diagnosticCounters.collectAsStateWithLifecycle()
+    val incomingRecordCount by viewModel.incomingRecordCount.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(NavTab.STATUS) }
@@ -425,7 +426,8 @@ private fun BalasAiApp(
                                     onMarkRoomDone = viewModel::markRoomDone,
                                     onResumeBot = viewModel::resumeBotForSender,
                                     onDeleteRoom = viewModel::deleteImportantRoom,
-                                    onInfoMessage = viewModel::showInfoToast
+                                    onInfoMessage = viewModel::showInfoToast,
+                                    allowedContacts = settings.allowedContacts
                                 )
 
                                 NavTab.HISTORY -> HistoryScreen(
@@ -438,7 +440,9 @@ private fun BalasAiApp(
                                     onSearchChange = viewModel::setLogSearchQuery,
                                     onCancelPending = viewModel::cancelPendingReply,
                                     onDeleteLog = viewModel::deleteLog,
-                                    onClearAll = viewModel::clearAllLogs
+                                    onClearAll = viewModel::clearAllLogs,
+                                    allowedContacts = settings.allowedContacts,
+                                    onAddAllowedContact = viewModel::addAllowedContact
                                 )
 
                                 NavTab.SETTINGS -> SettingsScreen(
@@ -491,7 +495,15 @@ private fun BalasAiApp(
                                     onSaveServiceTicketBaseUrl = viewModel::saveServiceTicketBaseUrl,
                                     onTestServiceTicketConnection = viewModel::testServiceTicketConnection,
                                     unresolvedImportantCount = unresolvedImportantCount,
-                                    onOpenImportantChats = { currentTab = NavTab.IMPORTANT }
+                                    onOpenImportantChats = { currentTab = NavTab.IMPORTANT },
+                                    onToggleOnlyAllowed = viewModel::setOnlyAllowedEnabled,
+                                    onAddAllowedContact = viewModel::addAllowedContact,
+                                    onUpdateAllowedContact = viewModel::updateAllowedContact,
+                                    onRemoveAllowedContact = viewModel::removeAllowedContact,
+                                    incomingRecordCount = incomingRecordCount,
+                                    onToggleRecordIncoming = viewModel::setRecordIncomingEnabled,
+                                    onExportIncomingRecords = viewModel::exportIncomingRecords,
+                                    onClearIncomingRecords = viewModel::clearIncomingRecords
                                 )
                             }
                         }

@@ -1,11 +1,15 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BalasAiApplication
+import com.example.R
 import com.example.data.AiProviderDetector
+import com.example.data.AllowedContactHelper
 import com.example.data.CustomRulesManager
 import com.example.data.ImportantChatEntity
 import com.example.data.ImportantChatMessageEntity
@@ -141,6 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeQueue: StateFlow<List<PendingQueueItem>> = container.replyQueueScheduler.activeQueue
     val diagnosticEvents: StateFlow<List<DiagnosticEvent>> = container.diagnosticsTracker.events
     val diagnosticCounters: StateFlow<DiagnosticCounters> = container.diagnosticsTracker.counters
+    val incomingRecordCount: StateFlow<Int> = container.incomingMessageRecorder.recordCount
 
     private val _isNotificationAccessGranted = MutableStateFlow(
         WhatsAppNotificationListenerService.isNotificationAccessGranted(application)
@@ -168,13 +173,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val filteredLogs: StateFlow<List<ReplyLogEntity>> = combine(
         allLogs,
         _logFilter,
-        _logSearchQuery
-    ) { logs, filter, query ->
+        _logSearchQuery,
+        settings
+    ) { logs, filter, query, currentSettings ->
         val q = query.trim().lowercase()
         logs.filter { log ->
             val matchesFilter = filter.status == null || LogStatus.fromString(log.status) == filter.status
+            val displayAlias = AllowedContactHelper.displayNameFor(log.senderName, currentSettings.allowedContacts)
             val matchesQuery = q.isEmpty() ||
                 log.senderName.lowercase().contains(q) ||
+                displayAlias.lowercase().contains(q) ||
                 log.incomingMessage.lowercase().contains(q) ||
                 log.replyMessage.lowercase().contains(q) ||
                 log.reason.lowercase().contains(q)
@@ -212,13 +220,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val filteredImportantThreads: StateFlow<List<ImportantChatThread>> = combine(
         importantChatThreads,
         _importantStatusFilter,
-        _importantSearchQuery
-    ) { threads, statusFilter, query ->
+        _importantSearchQuery,
+        settings
+    ) { threads, statusFilter, query, currentSettings ->
         val q = query.trim().lowercase()
         threads.filter { thread ->
             val matchesStatus = statusFilter == null || thread.status == statusFilter
+            val displayAlias = AllowedContactHelper.displayNameFor(thread.senderName, currentSettings.allowedContacts)
             val matchesQuery = q.isEmpty() ||
                 thread.senderName.lowercase().contains(q) ||
+                displayAlias.lowercase().contains(q) ||
                 thread.lastMessagePreview.lowercase().contains(q) ||
                 thread.summary.lowercase().contains(q) ||
                 thread.highestCategory.label.lowercase().contains(q)
@@ -687,6 +698,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setCooldownSeconds(seconds: Int) = prefsRepo.setCooldownSeconds(seconds)
     fun setReplyLength(length: ReplyLength) = prefsRepo.setReplyLength(length)
     fun setExcludedContacts(raw: String) = prefsRepo.setExcludedContacts(raw)
+
+    fun setOnlyAllowedEnabled(enabled: Boolean) {
+        prefsRepo.setOnlyAllowedEnabled(enabled)
+    }
+
+    fun addAllowedContact(identifier: String, alias: String = ""): Boolean {
+        val added = prefsRepo.addAllowedContact(identifier, alias)
+        if (added) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.allowed_added_toast)
+        }
+        return added
+    }
+
+    fun updateAllowedContact(oldIdentifier: String, newIdentifier: String, newAlias: String): Boolean {
+        val updated = prefsRepo.updateAllowedContact(oldIdentifier, newIdentifier, newAlias)
+        if (updated) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.allowed_updated_toast)
+        }
+        return updated
+    }
+
+    fun removeAllowedContact(identifier: String) {
+        prefsRepo.removeAllowedContact(identifier)
+        _toastMessage.value = getApplication<Application>().getString(R.string.allowed_removed_toast)
+    }
+
+    fun setRecordIncomingEnabled(enabled: Boolean) {
+        prefsRepo.setRecordIncomingEnabled(enabled)
+        if (enabled) {
+            container.incomingMessageRecorder.refreshCount()
+        }
+    }
+
+    fun clearIncomingRecords() {
+        viewModelScope.launch {
+            container.incomingMessageRecorder.clearAll()
+            _toastMessage.value = getApplication<Application>().getString(R.string.recorder_cleared_toast)
+        }
+    }
+
+    fun exportIncomingRecords(context: Context, maskData: Boolean) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val result = container.incomingMessageRecorder.exportToShareFile(maskData = maskData)
+            result.onSuccess { file ->
+                runCatching {
+                    val uri = FileProvider.getUriForFile(
+                        app,
+                        "${app.packageName}.fileprovider",
+                        file
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_TITLE, file.name)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(
+                        shareIntent,
+                        app.getString(R.string.recorder_share_title)
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                }.onFailure { err ->
+                    _toastMessage.value = app.getString(
+                        R.string.recorder_export_failed_toast,
+                        err.message ?: err.javaClass.simpleName
+                    )
+                }
+            }.onFailure { err ->
+                _toastMessage.value = if (err is IllegalStateException) {
+                    app.getString(R.string.recorder_exported_empty)
+                } else {
+                    app.getString(
+                        R.string.recorder_export_failed_toast,
+                        err.message ?: err.javaClass.simpleName
+                    )
+                }
+            }
+        }
+    }
 
     fun setReplyMode(mode: ReplyMode) {
         val current = settings.value.replyMode

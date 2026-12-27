@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.BuildConfig
 import com.example.model.AiProvider
+import com.example.model.AllowedContact
 import com.example.model.AppSettings
 import com.example.model.OwnerHandoffDefaults
 import com.example.model.PromptPresets
@@ -77,6 +78,14 @@ class AppPreferencesRepository(
             modelId = effectiveModel
         )
 
+        val rawAllowedContacts = prefs.getString(KEY_ALLOWED_CONTACTS, null)
+        val parsedAllowed = AllowedContactHelper.parseAndMigrate(rawAllowedContacts)
+        if (parsedAllowed.migratedFromLegacy) {
+            prefs.edit()
+                .putString(KEY_ALLOWED_CONTACTS, AllowedContactHelper.toJson(parsedAllowed.contacts))
+                .apply()
+        }
+
         return AppSettings(
             isEnabled = prefs.getBoolean(KEY_ENABLED, false),
             apiKey = apiKey,
@@ -97,6 +106,9 @@ class AppPreferencesRepository(
             cooldownSeconds = prefs.getInt(KEY_COOLDOWN_SECONDS, 30).coerceIn(5, 300),
             replyLength = replyLength,
             excludedContacts = prefs.getString(KEY_EXCLUDED_CONTACTS, "").orEmpty(),
+            onlyAllowedEnabled = prefs.getBoolean(KEY_ONLY_ALLOWED_ENABLED, false),
+            allowedContacts = parsedAllowed.contacts,
+            recordIncomingEnabled = prefs.getBoolean(KEY_RECORD_INCOMING_ENABLED, false),
             githubSourceEnabled = prefs.getBoolean(KEY_GITHUB_ENABLED, false),
             githubRepoUrl = prefs.getString(KEY_GITHUB_REPO_URL, "").orEmpty(),
             githubBranch = prefs.getString(KEY_GITHUB_BRANCH, "").orEmpty(),
@@ -333,6 +345,66 @@ class AppPreferencesRepository(
         _settings.value = _settings.value.copy(excludedContacts = raw.trim())
     }
 
+    fun setOnlyAllowedEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ONLY_ALLOWED_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(onlyAllowedEnabled = enabled)
+    }
+
+    fun setAllowedContacts(contacts: List<AllowedContact>) {
+        val cleaned = contacts
+            .map { AllowedContact(it.identifier.trim(), it.alias.trim()) }
+            .filter { it.identifier.isNotEmpty() }
+            .distinctBy { AllowedContactHelper.normalizeIdentifier(it.identifier) }
+        prefs.edit().putString(KEY_ALLOWED_CONTACTS, AllowedContactHelper.toJson(cleaned)).apply()
+        _settings.value = _settings.value.copy(allowedContacts = cleaned)
+    }
+
+    fun addAllowedContact(identifier: String, alias: String = ""): Boolean {
+        val cleanId = identifier.trim()
+        val normalized = AllowedContactHelper.normalizeIdentifier(cleanId)
+        if (normalized.isEmpty()) return false
+        val current = _settings.value.allowedContacts
+        if (current.any { AllowedContactHelper.normalizeIdentifier(it.identifier) == normalized }) {
+            return false
+        }
+        setAllowedContacts(current + AllowedContact(cleanId, alias.trim()))
+        return true
+    }
+
+    fun updateAllowedContact(oldIdentifier: String, newIdentifier: String, newAlias: String): Boolean {
+        val oldNorm = AllowedContactHelper.normalizeIdentifier(oldIdentifier)
+        val cleanNewId = newIdentifier.trim()
+        val newNorm = AllowedContactHelper.normalizeIdentifier(cleanNewId)
+        if (oldNorm.isEmpty() || newNorm.isEmpty()) return false
+        val current = _settings.value.allowedContacts
+        val targetIndex = current.indexOfFirst {
+            AllowedContactHelper.normalizeIdentifier(it.identifier) == oldNorm
+        }
+        if (targetIndex == -1) return false
+        val conflict = current.withIndex().any { (idx, item) ->
+            idx != targetIndex && AllowedContactHelper.normalizeIdentifier(item.identifier) == newNorm
+        }
+        if (conflict) return false
+        val updated = current.toMutableList()
+        updated[targetIndex] = AllowedContact(cleanNewId, newAlias.trim())
+        setAllowedContacts(updated)
+        return true
+    }
+
+    fun removeAllowedContact(identifier: String) {
+        val targetNorm = AllowedContactHelper.normalizeIdentifier(identifier)
+        if (targetNorm.isEmpty()) return
+        val updated = _settings.value.allowedContacts.filterNot {
+            AllowedContactHelper.normalizeIdentifier(it.identifier) == targetNorm
+        }
+        setAllowedContacts(updated)
+    }
+
+    fun setRecordIncomingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_RECORD_INCOMING_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(recordIncomingEnabled = enabled)
+    }
+
     fun setOwnerHandoffEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_OWNER_HANDOFF_ENABLED, enabled).apply()
         _settings.value = _settings.value.copy(ownerHandoffEnabled = enabled)
@@ -445,6 +517,9 @@ class AppPreferencesRepository(
         private const val KEY_COOLDOWN_SECONDS = "cooldown_seconds"
         private const val KEY_REPLY_LENGTH = "reply_length"
         private const val KEY_EXCLUDED_CONTACTS = "excluded_contacts"
+        private const val KEY_ONLY_ALLOWED_ENABLED = "only_allowed_enabled"
+        private const val KEY_ALLOWED_CONTACTS = "allowed_contacts"
+        private const val KEY_RECORD_INCOMING_ENABLED = "record_incoming_enabled"
         private const val KEY_GITHUB_ENABLED = "github_source_enabled"
         private const val KEY_GITHUB_REPO_URL = "github_repo_url"
         private const val KEY_GITHUB_BRANCH = "github_branch"

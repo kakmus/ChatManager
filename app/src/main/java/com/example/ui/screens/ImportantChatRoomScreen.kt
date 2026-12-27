@@ -73,8 +73,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AllowedContactHelper
 import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
+import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
 import com.example.model.ImportantCategory
 import com.example.model.ImportantChatStatus
@@ -104,6 +106,7 @@ fun ImportantChatRoomScreen(
     onResumeBot: () -> Unit,
     onDeleteThread: () -> Unit,
     onInfoMessage: (String) -> Unit,
+    allowedContacts: List<AllowedContact> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -111,6 +114,9 @@ fun ImportantChatRoomScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showAiBar by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val displayName = remember(thread.senderName, allowedContacts) {
+        AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
+    }
 
     BackHandler {
         if (showAiBar) {
@@ -130,7 +136,7 @@ fun ImportantChatRoomScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Hapus Percakapan?") },
-            text = { Text("Semua pesan dan catatan Chat Penting dari ${thread.senderName} akan dihapus dari perangkat.") },
+            text = { Text("Semua pesan dan catatan Chat Penting dari $displayName akan dihapus dari perangkat.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -179,13 +185,13 @@ fun ImportantChatRoomScreen(
                     )
                 }
                 SenderInitialAvatar(
-                    name = thread.senderName,
+                    name = displayName,
                     sizeDp = 40
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = thread.senderName,
+                        text = displayName,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,

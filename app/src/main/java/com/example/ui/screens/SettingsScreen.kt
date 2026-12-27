@@ -110,9 +110,11 @@ import com.example.model.GitHubSyncUiState
 import com.example.model.PromptPresets
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
+import com.example.ui.components.AllowedContactsSection
 import com.example.ui.components.BackgroundResilienceCard
 import com.example.ui.components.BackupApiKeyCard
 import com.example.ui.components.GitHubSourceCard
+import com.example.ui.components.IncomingRecorderCard
 import com.example.ui.components.OwnerHandoffCard
 import com.example.ui.components.SectionCard
 import com.example.ui.components.SectionHeader
@@ -180,6 +182,14 @@ fun SettingsScreen(
     onTestServiceTicketConnection: (String) -> Unit = {},
     unresolvedImportantCount: Int = 0,
     onOpenImportantChats: () -> Unit = {},
+    onToggleOnlyAllowed: (Boolean) -> Unit = {},
+    onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
+    onUpdateAllowedContact: (oldIdentifier: String, newIdentifier: String, newAlias: String) -> Boolean = { _, _, _ -> false },
+    onRemoveAllowedContact: (identifier: String) -> Unit = {},
+    incomingRecordCount: Int = 0,
+    onToggleRecordIncoming: (Boolean) -> Unit = {},
+    onExportIncomingRecords: (Context, Boolean) -> Unit = { _, _ -> },
+    onClearIncomingRecords: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1503,6 +1513,17 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                AllowedContactsSection(
+                    onlyAllowedEnabled = settings.onlyAllowedEnabled,
+                    allowedContacts = settings.allowedContacts,
+                    onToggleOnlyAllowed = onToggleOnlyAllowed,
+                    onAddContact = onAddAllowedContact,
+                    onUpdateContact = onUpdateAllowedContact,
+                    onRemoveContact = onRemoveAllowedContact
+                )
             }
         }
 
@@ -1539,6 +1560,17 @@ fun SettingsScreen(
                 isNotificationAccessGranted = isNotificationAccessGranted,
                 isForegroundServiceRunning = isForegroundServiceRunning,
                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations
+            )
+        }
+
+        // Section 6b: Developer Incoming Message Recorder (JSONL)
+        item {
+            IncomingRecorderCard(
+                recordIncomingEnabled = settings.recordIncomingEnabled,
+                recordCount = incomingRecordCount,
+                onToggleRecordIncoming = onToggleRecordIncoming,
+                onExport = { maskData -> onExportIncomingRecords(context, maskData) },
+                onClearAll = onClearIncomingRecords
             )
         }
 

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.PowerManager
 import com.example.data.AiApiClient
+import com.example.data.AllowedContactHelper
 import com.example.data.AppDatabase
 import com.example.data.AppPreferencesRepository
 import com.example.data.CustomRulesManager
@@ -31,6 +32,7 @@ import com.example.service.DiagnosticStage
 import com.example.service.FailoverOutcome
 import com.example.service.FallbackStatus
 import com.example.service.IncomingMessageClassifier
+import com.example.service.IncomingMessageRecorder
 import com.example.service.ListenerDiagnosticsTracker
 import com.example.service.MediaInspectionResult
 import com.example.service.MediaReplyCooldownTracker
@@ -69,6 +71,7 @@ class AppContainer(context: Context) {
     val serviceTicketRepository = ServiceTicketRepository(appContext)
     val mediaReplyCooldownTracker = MediaReplyCooldownTracker()
     val replyActionStore = ReplyActionStore()
+    val incomingMessageRecorder = IncomingMessageRecorder(appContext, appScope)
 
     init {
         appScope.launch {
@@ -234,6 +237,23 @@ class AppContainer(context: Context) {
         }
 
         val handoffKey = OwnerHandoffManager.buildSenderKey(task.packageName, task.senderName)
+        if (settings.onlyAllowedEnabled &&
+            !AllowedContactHelper.isAllowed(task.senderName, settings.allowedContacts)
+        ) {
+            finalizeTaskLog(
+                task = task,
+                status = LogStatus.SKIPPED,
+                reason = "Dibatalkan karena pengirim tidak ada di daftar yang diizinkan (NOT_ALLOWED)."
+            )
+            diagnosticsTracker.record(
+                DiagnosticStage.FILTER_SKIP,
+                "[NOT_ALLOWED] Dibatalkan saat kirim: pengirim di luar daftar",
+                packageName = task.packageName,
+                sender = task.senderName
+            )
+            return
+        }
+
         if (settings.ownerHandoffEnabled && ownerHandoffManager.isPaused(handoffKey)) {
             finalizeTaskLog(
                 task = task,
@@ -631,7 +651,13 @@ class AppContainer(context: Context) {
             senderKey = senderKey,
             primary = primaryEndpoint,
             backup = backupEndpoint,
-            isAutoReplyEnabled = { preferencesRepository.settings.value.isEnabled },
+            isAutoReplyEnabled = {
+                val latest = preferencesRepository.settings.value
+                latest.isEnabled &&
+                    latest.replyMode != ReplyMode.MANUAL &&
+                    (!latest.onlyAllowedEnabled ||
+                        AllowedContactHelper.isAllowed(task.senderName, latest.allowedContacts))
+            },
             invokeAi = { endpoint ->
                 aiApiClient.generateReply(
                     rawApiKey = endpoint.apiKey,
