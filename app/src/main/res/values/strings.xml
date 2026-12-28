@@ -110,8 +110,37 @@
     <string name="settings_prompt_hint">Tulis gaya bahasa, aturan, dan konteks balasan yang diinginkan…</string>
     <string name="settings_prompt_presets">Templat Cepat</string>
     <string name="settings_prompt_note">Nama pengirim dan isi pesan otomatis dikirim ke AI sebagai konteks percakapan.</string>
-    <string name="settings_save_prompt">Simpan Prompt</string>
-    <string name="settings_prompt_saved">System prompt diperbarui.</string>
+    <string name="settings_save_prompt">Simpan Instruksi</string>
+    <string name="settings_prompt_saved">Instruksi tersimpan</string>
+    <string name="preset_unsaved_label">Belum disimpan</string>
+    <string name="preset_add_button">+ Preset</string>
+    <string name="preset_reset_button">Kembalikan ke bawaan</string>
+    <string name="preset_reset_confirm_title">Kembalikan ke bawaan?</string>
+    <string name="preset_reset_confirm_desc">Perubahan pada preset \"%1$s\" akan diganti kembali dengan instruksi bawaan aplikasi.</string>
+    <string name="preset_reset_confirm_action">Kembalikan</string>
+    <string name="preset_reset_done_toast">Preset dikembalikan ke bawaan</string>
+    <string name="preset_create_title">Preset Baru</string>
+    <string name="preset_rename_title">Ganti Nama Preset</string>
+    <string name="preset_name_label">Nama Preset</string>
+    <string name="preset_name_hint">Contoh: Ramah Santai, Promo Lebaran</string>
+    <string name="preset_instruction_label">Instruksi</string>
+    <string name="preset_error_name_required">Nama preset wajib diisi.</string>
+    <string name="preset_error_instruction_required">Instruksi wajib diisi.</string>
+    <string name="preset_error_name_duplicate">Nama preset sudah digunakan.</string>
+    <string name="preset_action_rename">Ganti nama</string>
+    <string name="preset_action_duplicate">Duplikat</string>
+    <string name="preset_action_delete">Hapus</string>
+    <string name="preset_delete_confirm_title">Hapus preset?</string>
+    <string name="preset_delete_confirm_desc">Preset \"%1$s\" akan dihapus. Jika sedang aktif, preset berpindah ke Asisten Ramah.</string>
+    <string name="preset_created_toast">Preset \"%1$s\" dibuat</string>
+    <string name="preset_renamed_toast">Nama preset diperbarui</string>
+    <string name="preset_duplicated_toast">Preset diduplikasi: \"%1$s\"</string>
+    <string name="preset_deleted_toast">Preset dihapus</string>
+    <string name="preset_unsaved_dialog_title">Perubahan belum disimpan</string>
+    <string name="preset_unsaved_dialog_desc">Ada perubahan instruksi yang belum disimpan pada preset \"%1$s\". Simpan sekarang atau buang perubahan?</string>
+    <string name="preset_unsaved_save">Simpan</string>
+    <string name="preset_unsaved_discard">Buang</string>
+    <string name="preset_long_press_hint">Tekan lama chip untuk opsi preset (duplikat, ganti nama, atau hapus buatan sendiri).</string>
 
     <string name="settings_section_filters">Filter &amp; Anti-Spam</string>
     <string name="settings_ignore_groups_title">Abaikan Pesan Grup</string>
@@ -181,6 +210,12 @@
     <string name="rules_file_limit_note">Format didukung: .md, .markdown, .txt (maks. 128 KB, dibaca aman via SAF tanpa izin penyimpanan luas).</string>
     <string name="rules_preview_composed">Lihat Pratinjau Prompt Gabungan</string>
     <string name="rules_preview_hide">Sembunyikan Pratinjau Prompt</string>
+    <string name="preset_enable_title">Gunakan preset kepribadian</string>
+    <string name="preset_enable_desc">Jika dimatikan, instruksi preset utama tidak dikirim ke AI, tetapi teks preset tetap tersimpan.</string>
+    <string name="rules_text_enable_title">Gunakan aturan kustom teks</string>
+    <string name="rules_text_enable_desc">Jika dimatikan, aturan kustom teks tidak dikirim ke AI, tetapi isinya tetap tersimpan.</string>
+    <string name="rules_none_active_warning">AI berjalan tanpa aturan</string>
+    <string name="rules_none_active_desc">Preset kepribadian, aturan kustom teks, aturan file, dan rules/ GitHub semuanya sedang tidak aktif.</string>
 
     <!-- GitHub Sources -->
     <string name="github_section_title">Sumber GitHub</string>
@@ -252,6 +287,11 @@
     <string name="allowed_added_toast">Ditambahkan ke daftar balas otomatis.</string>
     <string name="allowed_updated_toast">Kontak daftar diperbarui.</string>
     <string name="allowed_removed_toast">Kontak dihapus dari daftar.</string>
+    <string name="allowed_add_to_reply_list">Tambah ke daftar balasan</string>
+    <string name="allowed_edit_alias_action">Edit nama khusus</string>
+    <string name="allowed_remove_from_list_action">Hapus dari daftar</string>
+    <string name="allowed_custom_name_label">Nama khusus (opsional)</string>
+    <string name="allowed_edit_alias_title">Edit Nama Khusus</string>
 
     <!-- Developer Incoming Message Recorder -->
     <string name="recorder_section_title">Rekam Pesan Masuk (Pengembangan)</string>
@@ -416,4 +456,36 @@
     <string name="chat_room_empty_bubbles">Belum ada pesan tersimpan di obrolan ini.</string>
     <string name="chat_room_delete_title">Hapus Obrolan?</string>
     <string name="chat_room_delete_desc">Semua pesan tersimpan dari %1$s akan dihapus dari perangkat.</string>
+
+    <!-- Rapikan Draf AI -->
+    <string name="polish_button_label">Rapikan</string>
+    <string name="polish_button_cd">Rapikan pesan dengan AI</string>
+    <string name="polish_panel_title">Draf AI (Rapikan)</string>
+    <string name="polish_source_note_label">Catatan asli: %1$s</string>
+    <string name="polish_greeting_label">Salam</string>
+    <string name="polish_salutation_label">Sapaan</string>
+    <string name="polish_loading">Merapikan catatan…</string>
+    <string name="polish_action_use">Pakai</string>
+    <string name="polish_action_retry">Ulangi</string>
+    <string name="polish_action_cancel">Batal</string>
+    <string name="polish_empty_note_error">Ketik catatan singkat dulu, lalu tekan Rapikan.</string>
+    <string name="polish_empty_draft_error">Draf AI kosong. Teks asli tetap aman, silakan tekan Ulangi.</string>
+    <string name="polish_placeholder_banner">Masih ada isian kosong: %1$s</string>
+    <string name="polish_placeholder_dialog_title">Isian belum lengkap</string>
+    <string name="polish_placeholder_dialog_desc">Pesan masih memuat placeholder %1$s. Lengkapi dulu sebelum mengirim agar tidak terkirim mentah.</string>
+    <string name="polish_placeholder_edit">Kembali &amp; edit</string>
+    <string name="polish_placeholder_send_anyway">Tetap kirim</string>
+    <string name="polish_placeholder_open_anyway">Tetap buka</string>
+    <string name="polish_settings_title">Rapikan Draf AI</string>
+    <string name="polish_settings_desc">Atur salam/sapaan default dan instruksi AI untuk tombol Rapikan di ruang chat. Pilihan salam/sapaan juga diingat per chat.</string>
+    <string name="polish_settings_default_greeting">Salam default</string>
+    <string name="polish_settings_default_salutation">Sapaan default</string>
+    <string name="polish_settings_rule_label">Aturan AI Rapikan</string>
+    <string name="polish_settings_rule_hint">Gunakan {salam} dan {sapaan} sebagai penanda posisi.</string>
+    <string name="polish_settings_save_rule">Simpan Aturan Rapikan</string>
+    <string name="polish_settings_reset_rule">Kembalikan bawaan</string>
+    <string name="polish_settings_reset_title">Kembalikan aturan bawaan?</string>
+    <string name="polish_settings_reset_desc">Aturan AI Rapikan akan dikembalikan ke teks bawaan aplikasi.</string>
+    <string name="polish_settings_saved_toast">Aturan Rapikan tersimpan</string>
+    <string name="polish_settings_reset_toast">Aturan Rapikan dikembalikan ke bawaan</string>
 </resources>

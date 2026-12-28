@@ -77,6 +77,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.CustomRulesManager
 import com.example.data.ReplyLogEntity
 import com.example.service.BatteryOptimizationHelper
 import com.example.service.ManualReplyHelper
@@ -317,6 +318,9 @@ private fun BalasAiApp(
     }
 
     val isInImportantRoom = currentTab == NavTab.IMPORTANT && activeRoomThread != null
+    val hasAnyActiveRules = remember(settings, githubManifest) {
+        CustomRulesManager.hasAnyActiveRules(settings, githubManifest)
+    }
 
     BackHandler(enabled = currentTab != NavTab.STATUS && !isInImportantRoom) {
         currentTab = NavTab.STATUS
@@ -325,6 +329,7 @@ private fun BalasAiApp(
     if (showSimulator) {
         SimulatorBottomSheet(
             simulatorState = simulatorState,
+            hasAnyActiveRules = hasAnyActiveRules,
             onRunSimulation = viewModel::runSimulator,
             onDismiss = {
                 showSimulator = false
@@ -427,6 +432,7 @@ private fun BalasAiApp(
                                     isServiceConnected = isServiceConnected,
                                     isForegroundServiceRunning = isForegroundServiceRunning,
                                     isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                                    hasAnyActiveRules = hasAnyActiveRules,
                                     diagnosticCounters = diagnosticCounters,
                                     diagnosticEvents = diagnosticEvents,
                                     onToggleEnabled = handleToggleEnabled,
@@ -465,6 +471,12 @@ private fun BalasAiApp(
                                     onSelectManualReplyStyle = viewModel::selectManualReplyStyle,
                                     onManualReplyDraftChange = viewModel::updateManualReplyDraft,
                                     onGenerateManualReplyDraft = viewModel::generateManualReplyDraft,
+                                    onStartPolishDraft = viewModel::startPolishDraft,
+                                    onSelectPolishGreeting = viewModel::selectPolishGreeting,
+                                    onSelectPolishSalutation = viewModel::selectPolishSalutation,
+                                    onApplyPolishDraft = viewModel::applyPolishDraft,
+                                    onRetryPolishDraft = viewModel::retryPolishDraft,
+                                    onCancelPolishDraft = viewModel::cancelPolishDraft,
                                     onSendManualReply = viewModel::sendManualReply,
                                     onOpenAndPasteRoom = viewModel::openAndPasteFromRoom,
                                     onMarkRoomDone = viewModel::markRoomDone,
@@ -472,9 +484,12 @@ private fun BalasAiApp(
                                     onDeleteRoom = viewModel::deleteImportantRoom,
                                     onInfoMessage = viewModel::showInfoToast,
                                     allowedContacts = settings.allowedContacts,
+                                    ignoreGroups = settings.ignoreGroups,
                                     replyTemplates = replyTemplateState.templates,
                                     replyTemplateGroups = replyTemplateState.groups,
-                                    onAddAllowedContact = viewModel::addAllowedContact
+                                    onAddAllowedContact = viewModel::addAllowedContact,
+                                    onUpdateAllowedContact = viewModel::updateAllowedContact,
+                                    onRemoveAllowedContact = viewModel::removeAllowedContact
                                 )
 
                                 NavTab.HISTORY -> HistoryScreen(
@@ -505,7 +520,15 @@ private fun BalasAiApp(
                                     onClearApiKey = viewModel::clearApiKey,
                                     onFetchModels = viewModel::fetchModels,
                                     onSaveSystemPrompt = viewModel::setSystemPrompt,
+                                    onSavePresetPrompt = viewModel::savePresetPrompt,
+                                    onResetPresetToDefault = viewModel::resetPresetToDefault,
+                                    onCreateCustomPreset = viewModel::createCustomPreset,
+                                    onRenameCustomPreset = viewModel::renameCustomPreset,
+                                    onDuplicatePreset = viewModel::duplicatePreset,
+                                    onDeleteCustomPreset = viewModel::deleteCustomPreset,
+                                    onTogglePresetEnabled = viewModel::setPresetEnabled,
                                     onSaveCustomRulesText = viewModel::setCustomRulesText,
+                                    onToggleCustomRulesTextEnabled = viewModel::setCustomRulesTextEnabled,
                                     onImportCustomRulesUri = viewModel::importCustomRulesFile,
                                     onToggleCustomRulesFileEnabled = viewModel::setCustomRulesFileEnabled,
                                     onClearCustomRulesFile = viewModel::clearCustomRulesFile,
@@ -538,6 +561,10 @@ private fun BalasAiApp(
                                     onToggleOwnerHandoffEnabled = viewModel::setOwnerHandoffEnabled,
                                     onSelectOwnerHandoffPauseMinutes = viewModel::setOwnerHandoffPauseMinutes,
                                     onSaveOwnerHandoffConfig = viewModel::saveOwnerHandoffConfig,
+                                    onSelectPolishDefaultGreeting = viewModel::setPolishDefaultGreeting,
+                                    onSelectPolishDefaultSalutation = viewModel::setPolishDefaultSalutation,
+                                    onSavePolishAiRule = viewModel::savePolishAiRule,
+                                    onResetPolishAiRule = viewModel::resetPolishAiRule,
                                     serviceTicketTestState = serviceTicketTestState,
                                     onToggleServiceTicketEnabled = viewModel::setServiceTicketEnabled,
                                     onSaveServiceTicketBaseUrl = viewModel::saveServiceTicketBaseUrl,

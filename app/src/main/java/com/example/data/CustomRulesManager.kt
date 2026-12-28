@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.model.AppSettings
 import com.example.model.GitHubSelectedContext
+import com.example.model.GitHubSourceCategory
+import com.example.model.GitHubSourceManifest
 import com.example.model.ReplyLength
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -171,7 +173,9 @@ object CustomRulesManager {
         githubContext: GitHubSelectedContext? = null,
         conversationHistory: String = "",
         serviceTicketContext: String = "",
-        mediaContext: String = ""
+        mediaContext: String = "",
+        presetEnabled: Boolean = true,
+        customRulesTextEnabled: Boolean = true
     ): String {
         val sections = mutableListOf<String>()
         var priority = 1
@@ -187,7 +191,7 @@ object CustomRulesManager {
             )
         }
 
-        if (customRulesText.isNotBlank()) {
+        if (customRulesTextEnabled && customRulesText.isNotBlank()) {
             sections.add(
                 "[PRIORITAS ${priority++} - ATURAN KUSTOM TEKS]\n${customRulesText.trim()}"
             )
@@ -199,9 +203,11 @@ object CustomRulesManager {
             )
         }
 
-        sections.add(
-            "[PRIORITAS ${priority++} - SYSTEM PROMPT UTAMA]\n${systemPrompt.trim()}"
-        )
+        if (presetEnabled && systemPrompt.isNotBlank()) {
+            sections.add(
+                "[PRIORITAS ${priority++} - SYSTEM PROMPT UTAMA]\n${systemPrompt.trim()}"
+            )
+        }
 
         if (githubContext != null && githubContext.skillsContent.isNotBlank()) {
             sections.add(
@@ -274,8 +280,26 @@ object CustomRulesManager {
         githubContext = githubContext,
         conversationHistory = conversationHistory,
         serviceTicketContext = serviceTicketContext,
-        mediaContext = mediaContext
+        mediaContext = mediaContext,
+        presetEnabled = settings.presetEnabled,
+        customRulesTextEnabled = settings.customRulesTextEnabled
     )
+
+    fun hasAnyActiveRules(
+        settings: AppSettings,
+        githubManifest: GitHubSourceManifest?
+    ): Boolean {
+        val hasActivePreset = settings.presetEnabled && settings.systemPrompt.isNotBlank()
+        val hasActiveText = settings.customRulesTextEnabled && settings.customRulesText.isNotBlank()
+        val hasActiveFile = settings.customRulesFileEnabled && settings.customRulesFileContent.isNotBlank()
+        val hasActiveGitHubRules = settings.githubSourceEnabled &&
+            settings.githubHasSyncedOnce &&
+            githubManifest?.files?.any { file ->
+                file.category == GitHubSourceCategory.RULES &&
+                    file.path in settings.githubSelectedPaths
+            } == true
+        return hasActivePreset || hasActiveText || hasActiveFile || hasActiveGitHubRules
+    }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
         return runCatching {

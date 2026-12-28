@@ -34,10 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
@@ -85,11 +87,15 @@ import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
 import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
+import com.example.model.DraftGreeting
+import com.example.model.DraftSalutation
 import com.example.model.ImportantChatStatus
 import com.example.model.ReplyTemplate
 import com.example.model.ReplyTemplateGroup
 import com.example.service.ManualReplyHelper
 import com.example.service.ManualReplyStyle
+import com.example.ui.components.PlaceholderWarningDialog
+import com.example.ui.components.PolishDraftPanel
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TemplatePickerDialog
 import com.example.ui.theme.ChatColors
@@ -112,6 +118,12 @@ fun ImportantChatRoomScreen(
     onSelectStyle: (ManualReplyStyle) -> Unit,
     onDraftChange: (String) -> Unit,
     onGenerateDraft: () -> Unit,
+    onStartPolishDraft: () -> Unit = {},
+    onSelectPolishGreeting: (DraftGreeting) -> Unit = {},
+    onSelectPolishSalutation: (DraftSalutation) -> Unit = {},
+    onApplyPolishDraft: () -> Unit = {},
+    onRetryPolishDraft: () -> Unit = {},
+    onCancelPolishDraft: () -> Unit = {},
     onSendReply: (Context) -> Unit,
     onOpenAndPaste: (Context) -> Unit = {},
     onMarkDone: () -> Unit,
@@ -119,6 +131,10 @@ fun ImportantChatRoomScreen(
     onDeleteThread: () -> Unit,
     onInfoMessage: (String) -> Unit,
     allowedContacts: List<AllowedContact> = emptyList(),
+    ignoreGroups: Boolean = false,
+    onRequestAddAllowed: () -> Unit = {},
+    onRequestEditAllowedAlias: (AllowedContact) -> Unit = {},
+    onRequestRemoveAllowed: (AllowedContact) -> Unit = {},
     replyTemplates: List<ReplyTemplate> = emptyList(),
     replyTemplateGroups: List<ReplyTemplateGroup> = emptyList(),
     modifier: Modifier = Modifier
@@ -127,25 +143,36 @@ fun ImportantChatRoomScreen(
     val chatColors = rememberChatColors()
     val listState = rememberLazyListState()
     var showMenu by remember { mutableStateOf(false) }
-    var showAiBar by remember { mutableStateOf(false) }
     var showTemplatePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pendingPlaceholderAction by remember { mutableStateOf<String?>(null) }
+    val draftPlaceholders = remember(replyState.draftText) {
+        ManualReplyHelper.findPlaceholders(replyState.draftText)
+    }
     val emptyTemplateToast = stringResource(R.string.room_template_empty_toast)
     val todayLabel = stringResource(R.string.chat_date_today)
     val yesterdayLabel = stringResource(R.string.chat_time_yesterday)
     val groupLabel = stringResource(R.string.chat_label_group)
     val pausedLabel = stringResource(R.string.chat_label_bot_paused)
-    val displayName = remember(thread.senderName, thread.isGroup, allowedContacts) {
-        if (thread.isGroup) {
-            thread.senderName
+    val canManageAllowed = !(thread.isGroup && ignoreGroups)
+    val allowedEntry = remember(thread.senderName, canManageAllowed, allowedContacts) {
+        if (canManageAllowed) {
+            AllowedContactHelper.findMatch(thread.senderName, allowedContacts)
         } else {
+            null
+        }
+    }
+    val displayName = remember(thread.senderName, canManageAllowed, allowedContacts) {
+        if (canManageAllowed) {
             AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
+        } else {
+            thread.senderName
         }
     }
 
     BackHandler {
-        if (showAiBar) {
-            showAiBar = false
+        if (replyState.isPolishPanelVisible) {
+            onCancelPolishDraft()
         } else {
             onBack()
         }
@@ -198,6 +225,26 @@ fun ImportantChatRoomScreen(
         )
     }
 
+    pendingPlaceholderAction?.let { actionType ->
+        val isSend = actionType == "send"
+        PlaceholderWarningDialog(
+            placeholders = draftPlaceholders,
+            confirmLabel = stringResource(
+                if (isSend) R.string.polish_placeholder_send_anyway
+                else R.string.polish_placeholder_open_anyway
+            ),
+            onConfirm = {
+                pendingPlaceholderAction = null
+                if (isSend) {
+                    onSendReply(context)
+                } else {
+                    onOpenAndPaste(context)
+                }
+            },
+            onDismiss = { pendingPlaceholderAction = null }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -234,13 +281,29 @@ fun ImportantChatRoomScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = chatColors.bubbleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = chatColors.bubbleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (allowedEntry != null) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = stringResource(R.string.allowed_in_list_badge),
+                                tint = chatColors.accent,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .testTag("room_allowed_badge")
+                            )
+                        }
+                    }
                     val subtitle = buildList {
                         if (thread.isGroup) add(groupLabel)
                         add(thread.appLabel)
@@ -269,6 +332,50 @@ fun ImportantChatRoomScreen(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
                     ) {
+                        if (canManageAllowed) {
+                            if (allowedEntry == null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.allowed_add_to_reply_list)) },
+                                    leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onRequestAddAllowed()
+                                    },
+                                    modifier = Modifier.testTag("room_menu_add_allowed")
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.allowed_edit_alias_action)) },
+                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onRequestEditAllowedAlias(allowedEntry)
+                                    },
+                                    modifier = Modifier.testTag("room_menu_edit_alias")
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.allowed_remove_from_list_action),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onRequestRemoveAllowed(allowedEntry)
+                                    },
+                                    modifier = Modifier.testTag("room_menu_remove_allowed")
+                                )
+                            }
+                            HorizontalDivider()
+                        }
                         if (thread.isImportant) {
                             DropdownMenuItem(
                                 text = { Text(ImportantChatStatus.SELESAI.label) },
@@ -498,90 +605,47 @@ fun ImportantChatRoomScreen(
             }
         }
 
-        // Panel AI (opsional: maksud balasan + gaya + buat draf ke kolom ketik)
-        AnimatedVisibility(visible = showAiBar) {
+        // Panel Rapikan AI (chip Salam/Sapaan + 1 draf + Pakai/Ulangi/Batal)
+        AnimatedVisibility(visible = replyState.isPolishPanelVisible) {
+            PolishDraftPanel(
+                replyState = replyState,
+                onSelectGreeting = onSelectPolishGreeting,
+                onSelectSalutation = onSelectPolishSalutation,
+                onApplyDraft = onApplyPolishDraft,
+                onRetryDraft = onRetryPolishDraft,
+                onCancelDraft = onCancelPolishDraft
+            )
+        }
+
+        // Peringatan inline jika draf di kolom ketik masih berisi [isi ...]
+        AnimatedVisibility(visible = draftPlaceholders.isNotEmpty() && !replyState.isPolishPanelVisible) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(16.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("room_placeholder_warning_banner")
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = replyState.adminIntent,
-                        onValueChange = onIntentChange,
-                        label = { Text("Maksud balasan (opsional)") },
-                        placeholder = { Text("Contoh: sudah jadi, bisa diambil sore") },
-                        singleLine = false,
-                        maxLines = 2,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("room_ai_intent_input")
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(16.dp)
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ManualReplyStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = replyState.selectedStyle == style,
-                                onClick = { onSelectStyle(style) },
-                                label = { Text(style.label) },
-                                modifier = Modifier.testTag("room_ai_style_${style.name.lowercase()}")
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = replyState.lastDraftMeta ?: "Draf masuk ke kolom ketik, tidak langsung terkirim.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = onGenerateDraft,
-                            enabled = !replyState.isGenerating && !replyState.isSending,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("room_ai_generate_btn")
-                        ) {
-                            if (replyState.isGenerating) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Menyusun…")
-                            } else {
-                                Icon(
-                                    imageVector = if (replyState.draftText.isBlank()) {
-                                        Icons.Filled.AutoAwesome
-                                    } else {
-                                        Icons.Filled.Refresh
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (replyState.draftText.isBlank()) "Buat draf" else "Buat ulang")
-                            }
-                        }
-                    }
+                    Text(
+                        text = stringResource(
+                            R.string.polish_placeholder_banner,
+                            draftPlaceholders.joinToString(", ")
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
                 }
             }
         }
@@ -617,7 +681,13 @@ fun ImportantChatRoomScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Button(
-                        onClick = { onOpenAndPaste(context) },
+                        onClick = {
+                            if (draftPlaceholders.isNotEmpty()) {
+                                pendingPlaceholderAction = "open_paste"
+                            } else {
+                                onOpenAndPaste(context)
+                            }
+                        },
                         enabled = replyState.draftText.isNotBlank() && !replyState.isSending && !replyState.isGenerating,
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
@@ -656,38 +726,44 @@ fun ImportantChatRoomScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilledTonalIconButton(
-                    onClick = { showAiBar = !showAiBar },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (showAiBar) {
-                            chatColors.outgoingBubble
-                        } else {
-                            chatColors.composerInputBg
-                        },
-                        contentColor = chatColors.bubbleText
-                    ),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("room_ai_toggle_btn")
-                ) {
-                    if (replyState.isGenerating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = chatColors.accent
-                        )
+                Surface(
+                    onClick = onStartPolishDraft,
+                    enabled = !replyState.isGenerating && !replyState.isSending,
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (replyState.isPolishPanelVisible) {
+                        chatColors.outgoingBubble
                     } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        chatColors.composerInputBg
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("room_polish_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (replyState.isGenerating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = chatColors.accent
+                            )
+                        } else {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = "Buat draf AI",
+                                contentDescription = stringResource(R.string.polish_button_cd),
+                                tint = chatColors.accent,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = "AI",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                            )
                         }
+                        Text(
+                            text = stringResource(R.string.polish_button_label),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = chatColors.bubbleText,
+                            maxLines = 1
+                        )
                     }
                 }
 
@@ -742,7 +818,13 @@ fun ImportantChatRoomScreen(
 
                 if (replyState.hasReplyAction) {
                     FilledIconButton(
-                        onClick = { onSendReply(context) },
+                        onClick = {
+                            if (draftPlaceholders.isNotEmpty()) {
+                                pendingPlaceholderAction = "send"
+                            } else {
+                                onSendReply(context)
+                            }
+                        },
                         enabled = replyState.draftText.isNotBlank() && !replyState.isSending && !replyState.isGenerating,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = chatColors.accent,

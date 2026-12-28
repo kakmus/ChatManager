@@ -6,11 +6,17 @@ import com.example.BuildConfig
 import com.example.model.AiProvider
 import com.example.model.AllowedContact
 import com.example.model.AppSettings
+import com.example.model.ChatGreetingPref
+import com.example.model.DraftGreeting
+import com.example.model.DraftSalutation
 import com.example.model.OwnerHandoffDefaults
+import com.example.model.PolishDraftDefaults
+import com.example.model.PromptPreset
 import com.example.model.PromptPresets
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
 import com.example.model.ServiceTicketDefaults
+import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -96,14 +102,37 @@ class AppPreferencesRepository(
             prefs.edit().remove(KEY_LEGACY_GITHUB_TOKEN).apply()
         }
 
+        val legacySystemPrompt = prefs.getString(KEY_SYSTEM_PROMPT, null)
+        val storedPresetsJson = if (prefs.contains(KEY_PROMPT_PRESETS)) {
+            prefs.getString(KEY_PROMPT_PRESETS, "[]")
+        } else {
+            null
+        }
+        val storedActivePresetId = prefs.getString(KEY_ACTIVE_PRESET_ID, null)
+        val resolvedPresets = PromptPresetHelper.loadAndMigrate(
+            legacySystemPrompt = legacySystemPrompt,
+            storedJson = storedPresetsJson,
+            storedActiveId = storedActivePresetId
+        )
+        if (resolvedPresets.migratedOrChanged) {
+            prefs.edit()
+                .putString(KEY_PROMPT_PRESETS, PromptPresetHelper.toJson(resolvedPresets.entries))
+                .putString(KEY_ACTIVE_PRESET_ID, resolvedPresets.activePresetId)
+                .putString(KEY_SYSTEM_PROMPT, resolvedPresets.activeSystemPrompt)
+                .apply()
+        }
+
         return AppSettings(
             isEnabled = prefs.getBoolean(KEY_ENABLED, false),
             apiKey = apiKey,
             detectedProvider = detected,
             selectedModel = effectiveModel,
-            systemPrompt = prefs.getString(KEY_SYSTEM_PROMPT, PromptPresets.defaults.first().prompt)
-                ?: PromptPresets.defaults.first().prompt,
+            systemPrompt = resolvedPresets.activeSystemPrompt,
+            promptPresets = resolvedPresets.presets,
+            activePresetId = resolvedPresets.activePresetId,
+            presetEnabled = prefs.getBoolean(KEY_PRESET_ENABLED, true),
             customRulesText = prefs.getString(KEY_CUSTOM_RULES_TEXT, "").orEmpty(),
+            customRulesTextEnabled = prefs.getBoolean(KEY_CUSTOM_RULES_TEXT_ENABLED, true),
             customRulesFileName = prefs.getString(KEY_CUSTOM_RULES_FILE_NAME, "").orEmpty(),
             customRulesFileContent = prefs.getString(KEY_CUSTOM_RULES_FILE_CONTENT, "").orEmpty(),
             customRulesFileUpdatedAt = prefs.getLong(KEY_CUSTOM_RULES_FILE_UPDATED_AT, 0L),
@@ -150,7 +179,15 @@ class AppPreferencesRepository(
                 KEY_SERVICE_TICKET_BASE_URL,
                 ServiceTicketDefaults.DEFAULT_BASE_URL
             ) ?: ServiceTicketDefaults.DEFAULT_BASE_URL,
-            replyMode = ReplyMode.fromString(prefs.getString(KEY_REPLY_MODE, ReplyMode.OTOMATIS.name))
+            replyMode = ReplyMode.fromString(prefs.getString(KEY_REPLY_MODE, ReplyMode.OTOMATIS.name)),
+            polishDefaultGreeting = DraftGreeting.fromId(
+                prefs.getString(KEY_POLISH_DEFAULT_GREETING, PolishDraftDefaults.DEFAULT_GREETING.id)
+            ),
+            polishDefaultSalutation = DraftSalutation.fromId(
+                prefs.getString(KEY_POLISH_DEFAULT_SALUTATION, PolishDraftDefaults.DEFAULT_SALUTATION.id)
+            ),
+            polishAiRule = prefs.getString(KEY_POLISH_AI_RULE, PolishDraftDefaults.DEFAULT_RULE)
+                ?.takeIf { it.isNotBlank() } ?: PolishDraftDefaults.DEFAULT_RULE
         )
     }
 
@@ -260,16 +297,141 @@ class AppPreferencesRepository(
         isHardwareEncrypted = source == ApiKeySource.KEYSTORE && isKeystoreEncrypted
     )
 
+    private fun readPresetEntries(): List<StoredPromptPresetEntry> =
+        PromptPresetHelper.parseEntries(prefs.getString(KEY_PROMPT_PRESETS, null))
+
+    private fun persistPresetState(
+        entries: List<StoredPromptPresetEntry>,
+        activePresetId: String
+    ): Pair<List<PromptPreset>, String> {
+        val presets = PromptPresetHelper.resolvePresets(entries)
+        val resolvedActive = presets.firstOrNull { it.id == activePresetId }
+            ?: presets.first { it.id == PromptPresets.DEFAULT_ACTIVE_ID }
+        prefs.edit()
+            .putString(KEY_PROMPT_PRESETS, PromptPresetHelper.toJson(entries))
+            .putString(KEY_ACTIVE_PRESET_ID, resolvedActive.id)
+            .putString(KEY_SYSTEM_PROMPT, resolvedActive.prompt)
+            .apply()
+        _settings.value = _settings.value.copy(
+            promptPresets = presets,
+            activePresetId = resolvedActive.id,
+            systemPrompt = resolvedActive.prompt
+        )
+        return presets to resolvedActive.id
+    }
+
     fun setSystemPrompt(prompt: String) {
-        val clean = prompt.trim().ifBlank { PromptPresets.defaults.first().prompt }
-        prefs.edit().putString(KEY_SYSTEM_PROMPT, clean).apply()
-        _settings.value = _settings.value.copy(systemPrompt = clean)
+        savePresetPrompt(_settings.value.activePresetId, prompt)
+    }
+
+    fun savePresetPrompt(presetId: String, prompt: String): Boolean {
+        val currentEntries = readPresetEntries()
+        val targetBuiltIn = PromptPresets.defaultById(presetId)
+        val updatedEntries = if (targetBuiltIn != null) {
+            PromptPresetHelper.upsertBuiltInOverride(currentEntries, presetId, prompt)
+        } else {
+            val clean = prompt.trim()
+            if (clean.isEmpty()) return false
+            val targetIdx = currentEntries.indexOfFirst { it.id == presetId }
+            if (targetIdx == -1) return false
+            currentEntries.toMutableList().apply {
+                val existing = this[targetIdx]
+                this[targetIdx] = existing.copy(text = clean)
+            }
+        }
+        persistPresetState(updatedEntries, presetId)
+        return true
+    }
+
+    fun resetPresetToDefault(presetId: String): Boolean {
+        if (!PromptPresetHelper.isBuiltIn(presetId)) return false
+        val currentEntries = readPresetEntries()
+        val updatedEntries = currentEntries.filterNot { it.id == presetId }
+        val activeId = _settings.value.activePresetId
+        persistPresetState(updatedEntries, activeId)
+        return true
+    }
+
+    fun createCustomPreset(name: String, prompt: String): PromptPreset? {
+        val cleanName = name.trim()
+        val cleanPrompt = prompt.trim()
+        if (cleanName.isEmpty() || cleanPrompt.isEmpty()) return null
+        val currentEntries = readPresetEntries()
+        val currentPresets = PromptPresetHelper.resolvePresets(currentEntries)
+        if (PromptPresetHelper.isNameTaken(cleanName, currentPresets)) return null
+        val existingIds = currentPresets.map { it.id }.toSet()
+        val newId = PromptPresetHelper.generateUniqueId(cleanName, existingIds)
+        val updatedEntries = currentEntries + StoredPromptPresetEntry(
+            id = newId,
+            name = cleanName,
+            text = cleanPrompt
+        )
+        val (presets, _) = persistPresetState(updatedEntries, newId)
+        return presets.firstOrNull { it.id == newId }
+    }
+
+    fun renameCustomPreset(presetId: String, newName: String): Boolean {
+        if (PromptPresetHelper.isBuiltIn(presetId)) return false
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return false
+        val currentEntries = readPresetEntries()
+        val currentPresets = PromptPresetHelper.resolvePresets(currentEntries)
+        if (PromptPresetHelper.isNameTaken(cleanName, currentPresets, excludeId = presetId)) {
+            return false
+        }
+        val targetIdx = currentEntries.indexOfFirst { it.id == presetId }
+        if (targetIdx == -1) return false
+        val updatedEntries = currentEntries.toMutableList().apply {
+            val existing = this[targetIdx]
+            this[targetIdx] = existing.copy(name = cleanName)
+        }
+        persistPresetState(updatedEntries, _settings.value.activePresetId)
+        return true
+    }
+
+    fun duplicatePreset(presetId: String): PromptPreset? {
+        val currentEntries = readPresetEntries()
+        val currentPresets = PromptPresetHelper.resolvePresets(currentEntries)
+        val source = currentPresets.firstOrNull { it.id == presetId } ?: return null
+        val newTitle = PromptPresetHelper.generateDuplicateTitle(source.title, currentPresets)
+        val newId = PromptPresetHelper.generateUniqueId(newTitle, currentPresets.map { it.id }.toSet())
+        val updatedEntries = currentEntries + StoredPromptPresetEntry(
+            id = newId,
+            name = newTitle,
+            text = source.prompt.trim()
+        )
+        val (presets, _) = persistPresetState(updatedEntries, newId)
+        return presets.firstOrNull { it.id == newId }
+    }
+
+    fun deleteCustomPreset(presetId: String): Boolean {
+        if (PromptPresetHelper.isBuiltIn(presetId)) return false
+        val currentEntries = readPresetEntries()
+        val updatedEntries = currentEntries.filterNot { it.id == presetId }
+        if (updatedEntries.size == currentEntries.size) return false
+        val nextActiveId = if (_settings.value.activePresetId == presetId) {
+            PromptPresets.DEFAULT_ACTIVE_ID
+        } else {
+            _settings.value.activePresetId
+        }
+        persistPresetState(updatedEntries, nextActiveId)
+        return true
+    }
+
+    fun setPresetEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PRESET_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(presetEnabled = enabled)
     }
 
     fun setCustomRulesText(rules: String) {
         val clean = rules.trim()
         prefs.edit().putString(KEY_CUSTOM_RULES_TEXT, clean).apply()
         _settings.value = _settings.value.copy(customRulesText = clean)
+    }
+
+    fun setCustomRulesTextEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CUSTOM_RULES_TEXT_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(customRulesTextEnabled = enabled)
     }
 
     fun saveCustomRulesFile(fileName: String, content: String) {
@@ -509,13 +671,77 @@ class AppPreferencesRepository(
         )
     }
 
+    fun setPolishDefaultGreeting(greeting: DraftGreeting) {
+        prefs.edit().putString(KEY_POLISH_DEFAULT_GREETING, greeting.id).apply()
+        _settings.value = _settings.value.copy(polishDefaultGreeting = greeting)
+    }
+
+    fun setPolishDefaultSalutation(salutation: DraftSalutation) {
+        prefs.edit().putString(KEY_POLISH_DEFAULT_SALUTATION, salutation.id).apply()
+        _settings.value = _settings.value.copy(polishDefaultSalutation = salutation)
+    }
+
+    fun setPolishAiRule(rule: String) {
+        val clean = rule.trim().ifBlank { PolishDraftDefaults.DEFAULT_RULE }
+        prefs.edit().putString(KEY_POLISH_AI_RULE, clean).apply()
+        _settings.value = _settings.value.copy(polishAiRule = clean)
+    }
+
+    fun resetPolishAiRule() {
+        prefs.edit().remove(KEY_POLISH_AI_RULE).apply()
+        _settings.value = _settings.value.copy(polishAiRule = PolishDraftDefaults.DEFAULT_RULE)
+    }
+
+    fun getChatGreetingPref(senderKey: String): ChatGreetingPref {
+        val current = _settings.value
+        val fallback = ChatGreetingPref(
+            greeting = current.polishDefaultGreeting,
+            salutation = current.polishDefaultSalutation
+        )
+        val cleanKey = senderKey.trim()
+        if (cleanKey.isEmpty()) return fallback
+        val rawJson = prefs.getString(KEY_CHAT_GREETING_PREFS, null) ?: return fallback
+        return runCatching {
+            val root = JSONObject(rawJson)
+            val entry = root.optJSONObject(cleanKey) ?: return fallback
+            ChatGreetingPref(
+                greeting = DraftGreeting.fromId(entry.optString("salam", fallback.greeting.id)),
+                salutation = DraftSalutation.fromId(entry.optString("sapaan", fallback.salutation.id))
+            )
+        }.getOrDefault(fallback)
+    }
+
+    fun setChatGreetingPref(
+        senderKey: String,
+        greeting: DraftGreeting,
+        salutation: DraftSalutation
+    ) {
+        val cleanKey = senderKey.trim()
+        if (cleanKey.isEmpty()) return
+        val rawJson = prefs.getString(KEY_CHAT_GREETING_PREFS, null)
+        val root = runCatching {
+            if (rawJson.isNullOrBlank()) JSONObject() else JSONObject(rawJson)
+        }.getOrDefault(JSONObject())
+        root.put(
+            cleanKey,
+            JSONObject()
+                .put("salam", greeting.id)
+                .put("sapaan", salutation.id)
+        )
+        prefs.edit().putString(KEY_CHAT_GREETING_PREFS, root.toString()).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "balasai_settings"
         private const val KEY_ENABLED = "auto_reply_enabled"
         private const val KEY_SELECTED_MODEL = "selected_model"
         private const val KEY_BACKUP_MODEL = "backup_selected_model"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
+        private const val KEY_PROMPT_PRESETS = "prompt_presets_json"
+        private const val KEY_ACTIVE_PRESET_ID = "active_preset_id"
+        private const val KEY_PRESET_ENABLED = "preset_enabled"
         private const val KEY_CUSTOM_RULES_TEXT = "custom_rules_text"
+        private const val KEY_CUSTOM_RULES_TEXT_ENABLED = "custom_rules_text_enabled"
         private const val KEY_CUSTOM_RULES_FILE_NAME = "custom_rules_file_name"
         private const val KEY_CUSTOM_RULES_FILE_CONTENT = "custom_rules_file_content"
         private const val KEY_CUSTOM_RULES_FILE_UPDATED_AT = "custom_rules_file_updated_at"
@@ -545,6 +771,10 @@ class AppPreferencesRepository(
         private const val KEY_SERVICE_TICKET_ENABLED = "service_ticket_enabled"
         private const val KEY_SERVICE_TICKET_BASE_URL = "service_ticket_base_url"
         private const val KEY_REPLY_MODE = "reply_mode"
+        private const val KEY_POLISH_DEFAULT_GREETING = "polish_default_greeting"
+        private const val KEY_POLISH_DEFAULT_SALUTATION = "polish_default_salutation"
+        private const val KEY_POLISH_AI_RULE = "polish_ai_rule"
+        private const val KEY_CHAT_GREETING_PREFS = "chat_greeting_prefs_json"
 
         private fun readBuildConfigGeminiKey(): String = runCatching {
             val field = BuildConfig::class.java.getDeclaredField("GEMINI_API_KEY")

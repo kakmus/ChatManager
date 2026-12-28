@@ -97,29 +97,12 @@ fun AllowedContactsSection(
     }
 
     pendingDelete?.let { target ->
-        val display = target.alias.trim().ifEmpty { target.identifier }
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text(stringResource(R.string.allowed_delete_confirm_title)) },
-            text = { Text(stringResource(R.string.allowed_delete_confirm_desc, display)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onRemoveContact(target.identifier)
-                        pendingDelete = null
-                    },
-                    modifier = Modifier.testTag("confirm_delete_allowed_contact")
-                ) {
-                    Text(
-                        text = stringResource(R.string.action_delete),
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+        AllowedContactDeleteConfirmDialog(
+            contact = target,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                onRemoveContact(target.identifier)
+                pendingDelete = null
             }
         )
     }
@@ -280,6 +263,36 @@ fun AllowedContactsSection(
 }
 
 @Composable
+fun AllowedContactDeleteConfirmDialog(
+    contact: AllowedContact,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val display = contact.alias.trim().ifEmpty { contact.identifier }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.allowed_delete_confirm_title)) },
+        text = { Text(stringResource(R.string.allowed_delete_confirm_desc, display)) },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_delete_allowed_contact")
+            ) {
+                Text(
+                    text = stringResource(R.string.action_delete),
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@Composable
 fun AllowedContactDialog(
     title: String,
     initialIdentifier: String,
@@ -287,7 +300,9 @@ fun AllowedContactDialog(
     existingContacts: List<AllowedContact>,
     editingIdentifier: String?,
     onDismiss: () -> Unit,
-    onConfirm: (identifier: String, alias: String) -> Boolean
+    onConfirm: (identifier: String, alias: String) -> Boolean,
+    identifierReadOnly: Boolean = false,
+    aliasLabel: String? = null
 ) {
     var identifier by remember(initialIdentifier) { mutableStateOf(initialIdentifier) }
     var alias by remember(initialAlias) { mutableStateOf(initialAlias) }
@@ -295,6 +310,7 @@ fun AllowedContactDialog(
 
     val emptyError = stringResource(R.string.allowed_empty_error)
     val duplicateError = stringResource(R.string.allowed_duplicate_error)
+    val resolvedAliasLabel = aliasLabel ?: stringResource(R.string.allowed_alias_label)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -304,9 +320,12 @@ fun AllowedContactDialog(
                 OutlinedTextField(
                     value = identifier,
                     onValueChange = {
-                        identifier = it
-                        errorText = null
+                        if (!identifierReadOnly) {
+                            identifier = it
+                            errorText = null
+                        }
                     },
+                    readOnly = identifierReadOnly,
                     label = { Text(stringResource(R.string.allowed_identifier_label)) },
                     placeholder = { Text(stringResource(R.string.allowed_identifier_hint)) },
                     singleLine = true,
@@ -319,7 +338,7 @@ fun AllowedContactDialog(
                 OutlinedTextField(
                     value = alias,
                     onValueChange = { alias = it },
-                    label = { Text(stringResource(R.string.allowed_alias_label)) },
+                    label = { Text(resolvedAliasLabel) },
                     placeholder = { Text(stringResource(R.string.allowed_alias_hint)) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -345,7 +364,7 @@ fun AllowedContactDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cleanId = identifier.trim()
+                    val cleanId = if (identifierReadOnly) initialIdentifier else identifier.trim()
                     val normId = AllowedContactHelper.normalizeIdentifier(cleanId)
                     if (normId.isEmpty()) {
                         errorText = emptyError

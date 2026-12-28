@@ -100,6 +100,7 @@ fun StatusScreen(
     isServiceConnected: Boolean,
     isForegroundServiceRunning: Boolean,
     isIgnoringBatteryOptimizations: Boolean,
+    hasAnyActiveRules: Boolean = true,
     diagnosticCounters: DiagnosticCounters,
     diagnosticEvents: List<DiagnosticEvent>,
     onToggleEnabled: (Boolean) -> Unit,
@@ -306,6 +307,22 @@ fun StatusScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Warning when all AI rule sources are inactive
+        if (!hasAnyActiveRules) {
+            item {
+                ActionBannerCard(
+                    icon = Icons.Filled.WarningAmber,
+                    title = stringResource(R.string.rules_none_active_warning),
+                    description = stringResource(R.string.rules_none_active_desc),
+                    buttonText = stringResource(R.string.nav_settings),
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    testTag = "status_no_active_rules_warning",
+                    onAction = onOpenSettings
+                )
             }
         }
 

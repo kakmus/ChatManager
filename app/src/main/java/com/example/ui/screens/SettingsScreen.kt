@@ -19,13 +19,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +55,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -86,6 +92,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -104,9 +111,12 @@ import com.example.data.ServiceTicketRepository
 import com.example.model.AiModelOption
 import com.example.model.AiProvider
 import com.example.model.AppSettings
+import com.example.model.DraftGreeting
+import com.example.model.DraftSalutation
 import com.example.model.GitHubSourceCategory
 import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
+import com.example.model.PromptPreset
 import com.example.model.PromptPresets
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
@@ -117,12 +127,20 @@ import com.example.model.ReplyTemplateValidationResult
 import com.example.ui.components.AllowedContactsSection
 import com.example.ui.components.BackgroundResilienceCard
 import com.example.ui.components.BackupApiKeyCard
+import com.example.ui.components.CreatePresetDialog
+import com.example.ui.components.DeletePresetConfirmDialog
 import com.example.ui.components.GitHubSourceCard
 import com.example.ui.components.IncomingRecorderCard
 import com.example.ui.components.OwnerHandoffCard
+import com.example.ui.components.PolishDraftSettingsCard
+import com.example.ui.components.PromptPresetsCard
+import com.example.ui.components.RenamePresetDialog
 import com.example.ui.components.ReplyTemplateShortcutCard
 import com.example.ui.components.ReplyTemplatesScreen
+import com.example.ui.components.ResetPresetConfirmDialog
 import com.example.ui.components.SectionCard
+import com.example.ui.components.UnsavedPresetChangesDialog
+import com.example.ui.components.UnsavedPromptStickyBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ServiceTicketCard
 import com.example.ui.components.SettingsCategory
@@ -149,7 +167,18 @@ fun SettingsScreen(
     onClearApiKey: () -> Unit,
     onFetchModels: (apiKey: String) -> Unit,
     onSaveSystemPrompt: (String) -> Unit,
+    onSavePresetPrompt: (presetId: String, prompt: String) -> Boolean = { _, prompt ->
+        onSaveSystemPrompt(prompt)
+        true
+    },
+    onResetPresetToDefault: (presetId: String) -> Boolean = { false },
+    onCreateCustomPreset: (name: String, prompt: String) -> PromptPreset? = { _, _ -> null },
+    onRenameCustomPreset: (presetId: String, newName: String) -> Boolean = { _, _ -> false },
+    onDuplicatePreset: (presetId: String) -> PromptPreset? = { null },
+    onDeleteCustomPreset: (presetId: String) -> Boolean = { false },
+    onTogglePresetEnabled: (Boolean) -> Unit = {},
     onSaveCustomRulesText: (String) -> Unit,
+    onToggleCustomRulesTextEnabled: (Boolean) -> Unit = {},
     onImportCustomRulesUri: (android.net.Uri) -> Unit,
     onToggleCustomRulesFileEnabled: (Boolean) -> Unit,
     onClearCustomRulesFile: () -> Unit,
@@ -182,6 +211,10 @@ fun SettingsScreen(
     onToggleOwnerHandoffEnabled: (Boolean) -> Unit = {},
     onSelectOwnerHandoffPauseMinutes: (Int) -> Unit = {},
     onSaveOwnerHandoffConfig: (phrases: String, replyText: String) -> Unit = { _, _ -> },
+    onSelectPolishDefaultGreeting: (DraftGreeting) -> Unit = {},
+    onSelectPolishDefaultSalutation: (DraftSalutation) -> Unit = {},
+    onSavePolishAiRule: (String) -> Unit = {},
+    onResetPolishAiRule: () -> Unit = {},
     serviceTicketTestState: ServiceTicketTestUiState = ServiceTicketTestUiState(),
     onToggleServiceTicketEnabled: (Boolean) -> Unit = {},
     onSaveServiceTicketBaseUrl: (String) -> Unit = {},
@@ -228,7 +261,13 @@ fun SettingsScreen(
     var draftKey by rememberSaveable { mutableStateOf("") }
     var showKey by rememberSaveable { mutableStateOf(false) }
     var draftModel by rememberSaveable(settings.selectedModel) { mutableStateOf(settings.selectedModel) }
-    var draftPrompt by rememberSaveable(settings.systemPrompt) { mutableStateOf(settings.systemPrompt) }
+    var selectedPresetId by rememberSaveable { mutableStateOf(settings.activePresetId) }
+    var draftPrompt by rememberSaveable {
+        mutableStateOf(
+            settings.promptPresets.firstOrNull { it.id == settings.activePresetId }?.prompt
+                ?: settings.systemPrompt
+        )
+    }
     var draftRulesText by rememberSaveable(settings.customRulesText) { mutableStateOf(settings.customRulesText) }
     var draftExcluded by rememberSaveable(settings.excludedContacts) { mutableStateOf(settings.excludedContacts) }
     var sliderDelay by remember(settings.replyDelaySeconds) {
@@ -244,12 +283,51 @@ fun SettingsScreen(
     var selectedCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
     var showReplyTemplates by rememberSaveable { mutableStateOf(false) }
     var pendingReplyMode by remember { mutableStateOf<ReplyMode?>(null) }
+    var showCreatePresetDialog by remember { mutableStateOf(false) }
+    var renamingPreset by remember { mutableStateOf<PromptPreset?>(null) }
+    var resettingPreset by remember { mutableStateOf<PromptPreset?>(null) }
+    var deletingPreset by remember { mutableStateOf<PromptPreset?>(null) }
+    var pendingUnsavedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val selectedPreset = remember(settings.promptPresets, selectedPresetId) {
+        settings.promptPresets.firstOrNull { it.id == selectedPresetId }
+            ?: settings.promptPresets.firstOrNull { it.id == settings.activePresetId }
+            ?: settings.promptPresets.first()
+    }
+    val isPromptDirty = draftPrompt.trim() != selectedPreset.prompt.trim()
+
+    LaunchedEffect(settings.promptPresets, settings.activePresetId) {
+        if (settings.promptPresets.none { it.id == selectedPresetId }) {
+            val fallback = settings.promptPresets.firstOrNull { it.id == settings.activePresetId }
+                ?: settings.promptPresets.first()
+            selectedPresetId = fallback.id
+            draftPrompt = fallback.prompt
+        }
+    }
+
+    fun guardUnsavedPrompt(action: () -> Unit) {
+        if (selectedCategory == SettingsCategory.RULES_DATA && isPromptDirty) {
+            pendingUnsavedAction = action
+        } else {
+            action()
+        }
+    }
+
+    fun saveCurrentDraft(): Boolean {
+        val clean = draftPrompt.trim()
+        if (clean.isEmpty()) return false
+        val ok = onSavePresetPrompt(selectedPreset.id, clean)
+        if (ok) {
+            draftPrompt = clean
+        }
+        return ok
+    }
 
     BackHandler(enabled = showReplyTemplates || selectedCategory != null) {
         if (showReplyTemplates) {
             showReplyTemplates = false
         } else {
-            selectedCategory = null
+            guardUnsavedPrompt { selectedCategory = null }
         }
     }
 
@@ -310,6 +388,8 @@ fun SettingsScreen(
     val composedPromptPreview = remember(
         draftPrompt,
         draftRulesText,
+        settings.presetEnabled,
+        settings.customRulesTextEnabled,
         settings.customRulesFileContent,
         settings.customRulesFileName,
         settings.customRulesFileEnabled,
@@ -321,7 +401,9 @@ fun SettingsScreen(
             customRulesFileContent = settings.customRulesFileContent,
             customRulesFileName = settings.customRulesFileName,
             customRulesFileEnabled = settings.customRulesFileEnabled,
-            replyLength = settings.replyLength
+            replyLength = settings.replyLength,
+            presetEnabled = settings.presetEnabled,
+            customRulesTextEnabled = settings.customRulesTextEnabled
         )
     }
 
@@ -364,12 +446,102 @@ fun SettingsScreen(
         )
     }
 
+    if (showCreatePresetDialog) {
+        CreatePresetDialog(
+            existingPresets = settings.promptPresets,
+            onConfirm = { name, prompt ->
+                val created = onCreateCustomPreset(name, prompt)
+                if (created != null) {
+                    selectedPresetId = created.id
+                    draftPrompt = created.prompt
+                    showCreatePresetDialog = false
+                    true
+                } else {
+                    false
+                }
+            },
+            onDismiss = { showCreatePresetDialog = false }
+        )
+    }
+
+    renamingPreset?.let { presetToRename ->
+        RenamePresetDialog(
+            preset = presetToRename,
+            existingPresets = settings.promptPresets,
+            onConfirm = { newName ->
+                val ok = onRenameCustomPreset(presetToRename.id, newName)
+                if (ok) {
+                    renamingPreset = null
+                }
+                ok
+            },
+            onDismiss = { renamingPreset = null }
+        )
+    }
+
+    resettingPreset?.let { presetToReset ->
+        ResetPresetConfirmDialog(
+            preset = presetToReset,
+            onConfirm = {
+                val ok = onResetPresetToDefault(presetToReset.id)
+                if (ok && selectedPreset.id == presetToReset.id) {
+                    draftPrompt = PromptPresets.defaultById(presetToReset.id)?.prompt ?: draftPrompt
+                }
+                resettingPreset = null
+            },
+            onDismiss = { resettingPreset = null }
+        )
+    }
+
+    deletingPreset?.let { presetToDelete ->
+        DeletePresetConfirmDialog(
+            preset = presetToDelete,
+            onConfirm = {
+                val wasSelected = selectedPreset.id == presetToDelete.id
+                val ok = onDeleteCustomPreset(presetToDelete.id)
+                if (ok && wasSelected) {
+                    val friendly = settings.promptPresets.firstOrNull {
+                        it.id == PromptPresets.DEFAULT_ACTIVE_ID
+                    } ?: PromptPresets.defaults.first()
+                    selectedPresetId = friendly.id
+                    draftPrompt = friendly.prompt
+                }
+                deletingPreset = null
+            },
+            onDismiss = { deletingPreset = null }
+        )
+    }
+
+    pendingUnsavedAction?.let { nextAction ->
+        UnsavedPresetChangesDialog(
+            presetTitle = selectedPreset.title,
+            canSave = draftPrompt.isNotBlank(),
+            onSave = {
+                if (saveCurrentDraft()) {
+                    pendingUnsavedAction = null
+                    nextAction()
+                }
+            },
+            onDiscard = {
+                draftPrompt = selectedPreset.prompt
+                pendingUnsavedAction = null
+                nextAction()
+            },
+            onCancel = { pendingUnsavedAction = null }
+        )
+    }
+
     val aiSummary = when {
         !hasSavedKey -> "Key belum diisi"
         settings.hasBackupConfigured -> "${savedProvider.shortName} · ${settings.selectedModel.ifBlank { savedProvider.defaultFastModel }} + cadangan"
         else -> "${savedProvider.shortName} · ${settings.selectedModel.ifBlank { savedProvider.defaultFastModel }}"
     }
+    val hasAnyActiveRules = remember(settings, githubManifest) {
+        CustomRulesManager.hasAnyActiveRules(settings, githubManifest)
+    }
+    val noActiveRulesLabel = stringResource(R.string.rules_none_active_warning)
     val rulesParts = buildList {
+        if (!hasAnyActiveRules) add(noActiveRulesLabel)
         if (settings.githubSourceEnabled) add("GitHub aktif")
         if (replyTemplateState.hasUnsentChanges) add("Templat belum dikirim")
         else if (replyTemplateState.templates.isNotEmpty()) add("${replyTemplateState.templates.size} templat")
@@ -464,8 +636,10 @@ fun SettingsScreen(
                     SettingsCategoryCard(
                         category = SettingsCategory.RULES_DATA,
                         statusSummary = rulesSummary,
-                        isWarning = settings.serviceTicketEnabled &&
-                            ServiceTicketRepository.validateAndNormalizeBaseUrl(settings.serviceTicketBaseUrl).isFailure,
+                        isWarning = !hasAnyActiveRules || (
+                            settings.serviceTicketEnabled &&
+                                ServiceTicketRepository.validateAndNormalizeBaseUrl(settings.serviceTicketBaseUrl).isFailure
+                            ),
                         onClick = { selectedCategory = SettingsCategory.RULES_DATA }
                     )
                 }
@@ -500,9 +674,15 @@ fun SettingsScreen(
                 item { Spacer(Modifier.height(16.dp)) }
             }
         } else {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
+            ) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
                     .testTag("settings_subpage_${category.id}"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -514,7 +694,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
-                            onClick = { selectedCategory = null },
+                            onClick = { guardUnsavedPrompt { selectedCategory = null } },
                             modifier = Modifier.testTag("settings_back_button")
                         ) {
                             Icon(
@@ -950,72 +1130,82 @@ fun SettingsScreen(
                 }
 
                 if (category == SettingsCategory.RULES_DATA) {
-        // Section 2: System Prompt
-        item {
-            SectionCard {
-                SectionHeader(
-                    title = stringResource(R.string.settings_section_prompt),
-                    icon = Icons.Outlined.EditNote
-                )
-
-                Text(
-                    text = stringResource(R.string.settings_prompt_presets),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
+        if (!hasAnyActiveRules) {
+            item {
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .testTag("no_active_rules_warning"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
                 ) {
-                    PromptPresets.defaults.forEach { preset ->
-                        FilterChip(
-                            selected = draftPrompt.trim() == preset.prompt.trim(),
-                            onClick = { draftPrompt = preset.prompt },
-                            label = { Text(preset.title) },
-                            modifier = Modifier.testTag("prompt_preset_${preset.id}")
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(20.dp)
                         )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.rules_none_active_warning),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.rules_none_active_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                            )
+                        }
                     }
                 }
-
-                OutlinedTextField(
-                    value = draftPrompt,
-                    onValueChange = { draftPrompt = it },
-                    label = { Text(stringResource(R.string.settings_prompt_label)) },
-                    placeholder = { Text(stringResource(R.string.settings_prompt_hint)) },
-                    minLines = 4,
-                    maxLines = 8,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("system_prompt_input")
-                )
-
-                Text(
-                    text = stringResource(R.string.settings_prompt_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Button(
-                    onClick = { onSaveSystemPrompt(draftPrompt) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("save_prompt_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.settings_save_prompt))
-                }
             }
+        }
+
+        // Section 2: Personality Instruction Presets
+        item {
+            PromptPresetsCard(
+                presets = settings.promptPresets,
+                selectedPresetId = selectedPreset.id,
+                activePresetId = settings.activePresetId,
+                draftPrompt = draftPrompt,
+                isDirty = isPromptDirty,
+                presetEnabled = settings.presetEnabled,
+                onTogglePresetEnabled = onTogglePresetEnabled,
+                onSelectPreset = { target ->
+                    if (target.id != selectedPreset.id) {
+                        guardUnsavedPrompt {
+                            selectedPresetId = target.id
+                            draftPrompt = target.prompt
+                        }
+                    }
+                },
+                onDraftChange = { draftPrompt = it },
+                onSave = { saveCurrentDraft() },
+                onAddPresetClick = {
+                    guardUnsavedPrompt { showCreatePresetDialog = true }
+                },
+                onResetClick = { target -> resettingPreset = target },
+                onRenameClick = { target -> renamingPreset = target },
+                onDuplicateClick = { target ->
+                    guardUnsavedPrompt {
+                        val copy = onDuplicatePreset(target.id)
+                        if (copy != null) {
+                            selectedPresetId = copy.id
+                            draftPrompt = copy.prompt
+                        }
+                    }
+                },
+                onDeleteClick = { target -> deletingPreset = target }
+            )
         }
 
         // Section 3: Custom AI Rules (Free text + SAF .md/.txt import)
@@ -1212,34 +1402,70 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                OutlinedTextField(
-                    value = draftRulesText,
-                    onValueChange = { draftRulesText = it },
-                    label = { Text(stringResource(R.string.rules_text_label)) },
-                    placeholder = { Text(stringResource(R.string.rules_text_hint)) },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_rules_text_input")
-                )
-
-                Button(
-                    onClick = { onSaveCustomRulesText(draftRulesText) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("save_custom_rules_text_button"),
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Save,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rules_text_enable_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.rules_text_enable_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.customRulesTextEnabled,
+                        onCheckedChange = onToggleCustomRulesTextEnabled,
+                        modifier = Modifier.testTag("switch_custom_rules_text_enabled")
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.rules_save_text))
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (settings.customRulesTextEnabled) 1f else 0.48f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draftRulesText,
+                        onValueChange = { draftRulesText = it },
+                        label = { Text(stringResource(R.string.rules_text_label)) },
+                        placeholder = { Text(stringResource(R.string.rules_text_hint)) },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_rules_text_input")
+                    )
+
+                    Button(
+                        onClick = { onSaveCustomRulesText(draftRulesText) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_custom_rules_text_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.rules_save_text))
+                    }
                 }
 
                 TextButton(
@@ -1334,6 +1560,16 @@ fun SettingsScreen(
             ImportantChatShortcutCard(
                 unresolvedCount = unresolvedImportantCount,
                 onOpenImportantChats = onOpenImportantChats
+            )
+        }
+
+        item {
+            PolishDraftSettingsCard(
+                settings = settings,
+                onSelectDefaultGreeting = onSelectPolishDefaultGreeting,
+                onSelectDefaultSalutation = onSelectPolishDefaultSalutation,
+                onSaveRule = onSavePolishAiRule,
+                onResetRule = onResetPolishAiRule
             )
         }
                 }
@@ -1709,6 +1945,13 @@ fun SettingsScreen(
                 }
 
                 item { Spacer(Modifier.height(16.dp)) }
+            }
+                AnimatedVisibility(visible = category == SettingsCategory.RULES_DATA && isPromptDirty) {
+                    UnsavedPromptStickyBar(
+                        canSave = draftPrompt.isNotBlank(),
+                        onSave = { saveCurrentDraft() }
+                    )
+                }
             }
         }
     }

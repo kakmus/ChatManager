@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,12 +26,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.ReportProblem
@@ -38,6 +43,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -72,11 +79,15 @@ import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
 import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
+import com.example.model.DraftGreeting
+import com.example.model.DraftSalutation
 import com.example.model.ImportantCategory
 import com.example.model.ImportantChatStatus
 import com.example.model.ReplyTemplate
 import com.example.model.ReplyTemplateGroup
 import com.example.service.ManualReplyStyle
+import com.example.ui.components.AllowedContactDeleteConfirmDialog
+import com.example.ui.components.AllowedContactDialog
 import com.example.ui.components.NewChatBottomSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.ChatColors
@@ -111,6 +122,12 @@ fun ImportantChatScreen(
     onSelectManualReplyStyle: (ManualReplyStyle) -> Unit,
     onManualReplyDraftChange: (String) -> Unit,
     onGenerateManualReplyDraft: () -> Unit,
+    onStartPolishDraft: () -> Unit = {},
+    onSelectPolishGreeting: (DraftGreeting) -> Unit = {},
+    onSelectPolishSalutation: (DraftSalutation) -> Unit = {},
+    onApplyPolishDraft: () -> Unit = {},
+    onRetryPolishDraft: () -> Unit = {},
+    onCancelPolishDraft: () -> Unit = {},
     onSendManualReply: (Context) -> Unit,
     onOpenAndPasteRoom: (Context, ImportantChatThread) -> Unit,
     onMarkRoomDone: (String) -> Unit,
@@ -118,13 +135,19 @@ fun ImportantChatScreen(
     onDeleteRoom: (String) -> Unit,
     onInfoMessage: (String) -> Unit,
     allowedContacts: List<AllowedContact> = emptyList(),
+    ignoreGroups: Boolean = false,
     replyTemplates: List<ReplyTemplate> = emptyList(),
     replyTemplateGroups: List<ReplyTemplateGroup> = emptyList(),
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
+    onUpdateAllowedContact: (oldIdentifier: String, newIdentifier: String, newAlias: String) -> Boolean = { _, _, _ -> false },
+    onRemoveAllowedContact: (identifier: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = rememberChatColors()
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var pendingAddIdentifier by remember { mutableStateOf<String?>(null) }
+    var editingAllowedContact by remember { mutableStateOf<AllowedContact?>(null) }
+    var pendingDeleteAllowed by remember { mutableStateOf<AllowedContact?>(null) }
 
     LaunchedEffect(pendingOpenChatId, threads) {
         val targetId = pendingOpenChatId ?: return@LaunchedEffect
@@ -132,6 +155,59 @@ fun ImportantChatScreen(
             onOpenRoomByChatId(targetId)
             onConsumePendingOpenChat()
         }
+    }
+
+    pendingAddIdentifier?.let { identifier ->
+        AllowedContactDialog(
+            title = stringResource(R.string.allowed_add_to_reply_list),
+            initialIdentifier = identifier,
+            initialAlias = "",
+            existingContacts = allowedContacts,
+            editingIdentifier = null,
+            identifierReadOnly = true,
+            aliasLabel = stringResource(R.string.allowed_custom_name_label),
+            onDismiss = { pendingAddIdentifier = null },
+            onConfirm = { id, alias ->
+                if (onAddAllowedContact(id, alias)) {
+                    pendingAddIdentifier = null
+                    true
+                } else {
+                    false
+                }
+            }
+        )
+    }
+
+    editingAllowedContact?.let { target ->
+        AllowedContactDialog(
+            title = stringResource(R.string.allowed_edit_alias_title),
+            initialIdentifier = target.identifier,
+            initialAlias = target.alias,
+            existingContacts = allowedContacts,
+            editingIdentifier = target.identifier,
+            identifierReadOnly = true,
+            aliasLabel = stringResource(R.string.allowed_custom_name_label),
+            onDismiss = { editingAllowedContact = null },
+            onConfirm = { id, alias ->
+                if (onUpdateAllowedContact(target.identifier, id, alias)) {
+                    editingAllowedContact = null
+                    true
+                } else {
+                    false
+                }
+            }
+        )
+    }
+
+    pendingDeleteAllowed?.let { target ->
+        AllowedContactDeleteConfirmDialog(
+            contact = target,
+            onDismiss = { pendingDeleteAllowed = null },
+            onConfirm = {
+                onRemoveAllowedContact(target.identifier)
+                pendingDeleteAllowed = null
+            }
+        )
     }
 
     if (activeRoomThread != null) {
@@ -145,6 +221,12 @@ fun ImportantChatScreen(
             onSelectStyle = onSelectManualReplyStyle,
             onDraftChange = onManualReplyDraftChange,
             onGenerateDraft = onGenerateManualReplyDraft,
+            onStartPolishDraft = onStartPolishDraft,
+            onSelectPolishGreeting = onSelectPolishGreeting,
+            onSelectPolishSalutation = onSelectPolishSalutation,
+            onApplyPolishDraft = onApplyPolishDraft,
+            onRetryPolishDraft = onRetryPolishDraft,
+            onCancelPolishDraft = onCancelPolishDraft,
             onSendReply = onSendManualReply,
             onOpenAndPaste = { ctx -> onOpenAndPasteRoom(ctx, activeRoomThread) },
             onMarkDone = { onMarkRoomDone(activeRoomThread.senderKey) },
@@ -152,6 +234,10 @@ fun ImportantChatScreen(
             onDeleteThread = { onDeleteRoom(activeRoomThread.senderKey) },
             onInfoMessage = onInfoMessage,
             allowedContacts = allowedContacts,
+            ignoreGroups = ignoreGroups,
+            onRequestAddAllowed = { pendingAddIdentifier = activeRoomThread.senderName },
+            onRequestEditAllowedAlias = { editingAllowedContact = it },
+            onRequestRemoveAllowed = { pendingDeleteAllowed = it },
             replyTemplates = replyTemplates,
             replyTemplateGroups = replyTemplateGroups,
             modifier = modifier
@@ -321,21 +407,32 @@ fun ImportantChatScreen(
                     contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp)
                 ) {
                     items(threads, key = { it.senderKey }) { thread ->
-                        val displayName = if (thread.isGroup) {
-                            thread.senderName
+                        val canManageAllowed = !(thread.isGroup && ignoreGroups)
+                        val allowedEntry = if (canManageAllowed) {
+                            AllowedContactHelper.findMatch(thread.senderName, allowedContacts)
                         } else {
+                            null
+                        }
+                        val displayName = if (canManageAllowed) {
                             AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
+                        } else {
+                            thread.senderName
                         }
                         ChatThreadListRow(
                             thread = thread,
                             displayName = displayName,
                             isPaused = thread.senderKey in pausedSenderKeys,
+                            canManageAllowed = canManageAllowed,
+                            allowedEntry = allowedEntry,
                             chatColors = chatColors,
                             yesterdayLabel = yesterdayLabel,
                             botPrefix = botPrefix,
                             fixedPrefix = fixedPrefix,
                             mePrefix = mePrefix,
-                            onClick = { onOpenRoom(thread) }
+                            onClick = { onOpenRoom(thread) },
+                            onRequestAddAllowed = { pendingAddIdentifier = thread.senderName },
+                            onRequestEditAllowedAlias = { editingAllowedContact = it },
+                            onRequestRemoveAllowed = { pendingDeleteAllowed = it }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 76.dp, end = 16.dp),
@@ -399,18 +496,25 @@ private fun ChatFilterChipItem(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatThreadListRow(
     thread: ImportantChatThread,
     displayName: String,
     isPaused: Boolean,
+    canManageAllowed: Boolean,
+    allowedEntry: AllowedContact?,
     chatColors: ChatColors,
     yesterdayLabel: String,
     botPrefix: String,
     fixedPrefix: String,
     mePrefix: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRequestAddAllowed: () -> Unit,
+    onRequestEditAllowedAlias: (AllowedContact) -> Unit,
+    onRequestRemoveAllowed: (AllowedContact) -> Unit
 ) {
+    var showLongPressMenu by remember { mutableStateOf(false) }
     val previewPrefix = when (thread.lastMessageOrigin) {
         ChatMessageOrigin.CUSTOMER -> {
             if (thread.isGroup && thread.lastMessageSenderName.isNotBlank()) {
@@ -430,132 +534,200 @@ private fun ChatThreadListRow(
         "important_thread_row_${thread.senderKey}"
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .testTag(rowTag),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SenderInitialAvatar(
-            name = displayName,
-            sizeDp = 50,
-            isGroup = thread.isGroup
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = if (canManageAllowed) {
+                        { showLongPressMenu = true }
+                    } else {
+                        null
+                    }
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag(rowTag),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            SenderInitialAvatar(
+                name = displayName,
+                sizeDp = 50,
+                isGroup = thread.isGroup
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold
-                        ),
-                        color = chatColors.bubbleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (thread.isGroup) {
-                        Icon(
-                            imageVector = Icons.Filled.Groups,
-                            contentDescription = stringResource(R.string.chat_label_group),
-                            tint = chatColors.metaText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = formatThreadTime(thread.lastTimestamp, yesterdayLabel),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal
-                    ),
-                    color = if (hasUnread) chatColors.unreadBadge else chatColors.metaText
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = (previewPrefix + thread.lastMessagePreview).ifBlank { "—" },
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
-                    ),
-                    color = if (hasUnread) chatColors.bubbleText else chatColors.metaText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (hasUnread) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(chatColors.unreadBadge)
-                            .testTag("thread_unread_${thread.senderKey}"),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = chatColors.onUnreadBadge
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold
+                            ),
+                            color = chatColors.bubbleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                    }
-                }
-            }
-
-            if (thread.isImportant || isPaused) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 1.dp)
-                ) {
-                    if (thread.isImportant) {
-                        val (catBg, catFg, catIcon) = categoryVisuals(thread.highestCategory)
-                        StatusPill(
-                            text = thread.highestCategory.label,
-                            containerColor = catBg,
-                            contentColor = catFg,
-                            leadingIcon = catIcon
-                        )
-                        if (thread.status == ImportantChatStatus.SELESAI) {
-                            Text(
-                                text = ImportantChatStatus.SELESAI.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = chatColors.metaText
+                        if (thread.isGroup) {
+                            Icon(
+                                imageVector = Icons.Filled.Groups,
+                                contentDescription = stringResource(R.string.chat_label_group),
+                                tint = chatColors.metaText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (allowedEntry != null) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = stringResource(R.string.allowed_in_list_badge),
+                                tint = chatColors.accent,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .testTag("thread_allowed_badge_${thread.senderKey}")
                             )
                         }
                     }
-                    if (isPaused) {
-                        Icon(
-                            imageVector = Icons.Filled.PauseCircle,
-                            contentDescription = stringResource(R.string.chat_label_bot_paused),
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.chat_label_bot_paused),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = formatThreadTime(thread.lastTimestamp, yesterdayLabel),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (hasUnread) chatColors.unreadBadge else chatColors.metaText
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = (previewPrefix + thread.lastMessagePreview).ifBlank { "—" },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        color = if (hasUnread) chatColors.bubbleText else chatColors.metaText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasUnread) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(chatColors.unreadBadge)
+                                .testTag("thread_unread_${thread.senderKey}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (thread.unreadCount > 99) "99+" else thread.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = chatColors.onUnreadBadge
+                            )
+                        }
                     }
+                }
+
+                if (thread.isImportant || isPaused) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 1.dp)
+                    ) {
+                        if (thread.isImportant) {
+                            val (catBg, catFg, catIcon) = categoryVisuals(thread.highestCategory)
+                            StatusPill(
+                                text = thread.highestCategory.label,
+                                containerColor = catBg,
+                                contentColor = catFg,
+                                leadingIcon = catIcon
+                            )
+                            if (thread.status == ImportantChatStatus.SELESAI) {
+                                Text(
+                                    text = ImportantChatStatus.SELESAI.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = chatColors.metaText
+                                )
+                            }
+                        }
+                        if (isPaused) {
+                            Icon(
+                                imageVector = Icons.Filled.PauseCircle,
+                                contentDescription = stringResource(R.string.chat_label_bot_paused),
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.chat_label_bot_paused),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (canManageAllowed) {
+            DropdownMenu(
+                expanded = showLongPressMenu,
+                onDismissRequest = { showLongPressMenu = false }
+            ) {
+                if (allowedEntry == null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.allowed_add_to_reply_list)) },
+                        leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
+                        onClick = {
+                            showLongPressMenu = false
+                            onRequestAddAllowed()
+                        },
+                        modifier = Modifier.testTag("thread_menu_add_allowed")
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.allowed_edit_alias_action)) },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        onClick = {
+                            showLongPressMenu = false
+                            onRequestEditAllowedAlias(allowedEntry)
+                        },
+                        modifier = Modifier.testTag("thread_menu_edit_alias")
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.allowed_remove_from_list_action),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            showLongPressMenu = false
+                            onRequestRemoveAllowed(allowedEntry)
+                        },
+                        modifier = Modifier.testTag("thread_menu_remove_allowed")
+                    )
                 }
             }
         }

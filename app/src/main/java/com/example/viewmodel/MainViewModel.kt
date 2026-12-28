@@ -137,7 +137,13 @@ data class ManualReplyUiState(
     val lastDraftLatencyMs: Long = 0L,
     val usedBackup: Boolean = false,
     val errorMessage: String? = null,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val selectedGreeting: com.example.model.DraftGreeting = com.example.model.PolishDraftDefaults.DEFAULT_GREETING,
+    val selectedSalutation: com.example.model.DraftSalutation = com.example.model.PolishDraftDefaults.DEFAULT_SALUTATION,
+    val polishSourceNote: String = "",
+    val polishPreviewDraft: String? = null,
+    val isPolishPanelVisible: Boolean = false,
+    val polishErrorMessage: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -252,7 +258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ChatListFilter.IMPORTANT -> thread.isImportant
                 ChatListFilter.GROUP -> thread.isGroup
             }
-            val displayAlias = if (thread.isGroup) {
+            val displayAlias = if (thread.isGroup && currentSettings.ignoreGroups) {
                 thread.senderName
             } else {
                 AllowedContactHelper.displayNameFor(thread.senderName, currentSettings.allowedContacts)
@@ -600,13 +606,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSystemPrompt(prompt: String) {
-        prefsRepo.setSystemPrompt(prompt)
-        _toastMessage.value = "System prompt diperbarui."
+        savePresetPrompt(prefsRepo.settings.value.activePresetId, prompt)
+    }
+
+    fun savePresetPrompt(presetId: String, prompt: String): Boolean {
+        val saved = prefsRepo.savePresetPrompt(presetId, prompt)
+        if (saved) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.settings_prompt_saved)
+        }
+        return saved
+    }
+
+    fun resetPresetToDefault(presetId: String): Boolean {
+        val reset = prefsRepo.resetPresetToDefault(presetId)
+        if (reset) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.preset_reset_done_toast)
+        }
+        return reset
+    }
+
+    fun createCustomPreset(name: String, prompt: String): com.example.model.PromptPreset? {
+        val created = prefsRepo.createCustomPreset(name, prompt)
+        if (created != null) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.preset_created_toast, created.title)
+        }
+        return created
+    }
+
+    fun renameCustomPreset(presetId: String, newName: String): Boolean {
+        val renamed = prefsRepo.renameCustomPreset(presetId, newName)
+        if (renamed) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.preset_renamed_toast)
+        }
+        return renamed
+    }
+
+    fun duplicatePreset(presetId: String): com.example.model.PromptPreset? {
+        val copy = prefsRepo.duplicatePreset(presetId)
+        if (copy != null) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.preset_duplicated_toast, copy.title)
+        }
+        return copy
+    }
+
+    fun deleteCustomPreset(presetId: String): Boolean {
+        val deleted = prefsRepo.deleteCustomPreset(presetId)
+        if (deleted) {
+            _toastMessage.value = getApplication<Application>().getString(R.string.preset_deleted_toast)
+        }
+        return deleted
+    }
+
+    fun setPresetEnabled(enabled: Boolean) {
+        prefsRepo.setPresetEnabled(enabled)
     }
 
     fun setCustomRulesText(rules: String) {
         prefsRepo.setCustomRulesText(rules)
         _toastMessage.value = "Aturan teks kustom disimpan."
+    }
+
+    fun setCustomRulesTextEnabled(enabled: Boolean) {
+        prefsRepo.setCustomRulesTextEnabled(enabled)
     }
 
     fun importCustomRulesFile(uri: Uri) {
@@ -1244,11 +1305,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         manualDraftJob?.cancel()
         val hasAction = container.replyActionStore.hasAction(chat.packageName, chat.senderName)
         val phone = container.replyActionStore.getPhoneNumber(chat.packageName, chat.senderName)
+        val greetingPref = prefsRepo.getChatGreetingPref(chat.senderKey)
         _manualReplyState.value = ManualReplyUiState(
             chat = chat,
             isLoadingHistory = true,
             hasReplyAction = hasAction,
-            knownPhoneNumber = phone
+            knownPhoneNumber = phone,
+            selectedGreeting = greetingPref.greeting,
+            selectedSalutation = greetingPref.salutation
         )
         viewModelScope.launch {
             val recent = withContext(Dispatchers.IO) {
@@ -1406,6 +1470,276 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startPolishDraft() {
+        val state = _manualReplyState.value
+        val chat = state.chat ?: return
+        val sourceNote = if (state.isPolishPanelVisible && state.polishSourceNote.isNotBlank()) {
+            state.polishSourceNote.trim()
+        } else {
+            state.draftText.trim()
+        }
+        if (sourceNote.isEmpty()) {
+            _manualReplyState.update {
+                it.copy(errorMessage = getApplication<Application>().getString(R.string.polish_empty_note_error))
+            }
+            return
+        }
+        launchPolishDraft(
+            chat = chat,
+            sourceNote = sourceNote,
+            greeting = state.selectedGreeting,
+            salutation = state.selectedSalutation
+        )
+    }
+
+    fun selectPolishGreeting(greeting: com.example.model.DraftGreeting) {
+        val state = _manualReplyState.value
+        val chat = state.chat ?: return
+        prefsRepo.setChatGreetingPref(chat.senderKey, greeting, state.selectedSalutation)
+        _manualReplyState.update {
+            it.copy(selectedGreeting = greeting, polishErrorMessage = null)
+        }
+        if (state.isPolishPanelVisible && state.polishSourceNote.isNotBlank()) {
+            launchPolishDraft(
+                chat = chat,
+                sourceNote = state.polishSourceNote,
+                greeting = greeting,
+                salutation = state.selectedSalutation
+            )
+        }
+    }
+
+    fun selectPolishSalutation(salutation: com.example.model.DraftSalutation) {
+        val state = _manualReplyState.value
+        val chat = state.chat ?: return
+        prefsRepo.setChatGreetingPref(chat.senderKey, state.selectedGreeting, salutation)
+        _manualReplyState.update {
+            it.copy(selectedSalutation = salutation, polishErrorMessage = null)
+        }
+        if (state.isPolishPanelVisible && state.polishSourceNote.isNotBlank()) {
+            launchPolishDraft(
+                chat = chat,
+                sourceNote = state.polishSourceNote,
+                greeting = state.selectedGreeting,
+                salutation = salutation
+            )
+        }
+    }
+
+    fun retryPolishDraft() {
+        val state = _manualReplyState.value
+        val chat = state.chat ?: return
+        val sourceNote = state.polishSourceNote.ifBlank { state.draftText.trim() }
+        if (sourceNote.isEmpty()) {
+            _manualReplyState.update {
+                it.copy(polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_note_error))
+            }
+            return
+        }
+        launchPolishDraft(
+            chat = chat,
+            sourceNote = sourceNote,
+            greeting = state.selectedGreeting,
+            salutation = state.selectedSalutation
+        )
+    }
+
+    fun applyPolishDraft() {
+        val state = _manualReplyState.value
+        val polished = state.polishPreviewDraft?.trim().orEmpty()
+        if (polished.isEmpty()) return
+        _manualReplyState.update {
+            it.copy(
+                draftText = polished,
+                isPolishPanelVisible = false,
+                polishPreviewDraft = null,
+                polishSourceNote = "",
+                polishErrorMessage = null,
+                errorMessage = null,
+                warningMessage = null
+            )
+        }
+    }
+
+    fun cancelPolishDraft() {
+        manualDraftJob?.cancel()
+        manualDraftJob = null
+        _manualReplyState.update {
+            it.copy(
+                isGenerating = false,
+                isPolishPanelVisible = false,
+                polishPreviewDraft = null,
+                polishSourceNote = "",
+                polishErrorMessage = null
+            )
+        }
+    }
+
+    private fun launchPolishDraft(
+        chat: ImportantChatEntity,
+        sourceNote: String,
+        greeting: com.example.model.DraftGreeting,
+        salutation: com.example.model.DraftSalutation
+    ) {
+        val current = settings.value
+        manualDraftJob?.cancel()
+        if (!current.isConfigured) {
+            _manualReplyState.update {
+                it.copy(
+                    isPolishPanelVisible = true,
+                    polishSourceNote = sourceNote,
+                    polishPreviewDraft = null,
+                    isGenerating = false,
+                    polishErrorMessage = "Atur API Key terlebih dahulu di halaman Pengaturan.",
+                    errorMessage = null
+                )
+            }
+            return
+        }
+
+        _manualReplyState.update {
+            it.copy(
+                isPolishPanelVisible = true,
+                polishSourceNote = sourceNote,
+                polishPreviewDraft = null,
+                isGenerating = true,
+                polishErrorMessage = null,
+                errorMessage = null,
+                warningMessage = null
+            )
+        }
+
+        manualDraftJob = viewModelScope.launch {
+            val lastFiveMessages = activeRoomMessages.value
+                .filter { it.text.isNotBlank() }
+                .takeLast(5)
+            val customerMsgsForGreeting = lastFiveMessages
+                .filter { ChatMessageOrigin.fromString(it.origin) == ChatMessageOrigin.CUSTOMER }
+                .map { it.text }
+                .ifEmpty {
+                    listOfNotNull(chat.originalMessage.takeIf { it.isNotBlank() })
+                }
+            val customAlias = AllowedContactHelper.findMatch(chat.senderName, current.allowedContacts)
+                ?.alias
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val systemPrompt = ManualReplyHelper.composePolishDraftPrompt(
+                ruleTemplate = current.polishAiRule,
+                greeting = greeting,
+                salutation = salutation,
+                customAlias = customAlias,
+                customerMessagesForGreetingCheck = customerMsgsForGreeting
+            )
+            val userContextMessage = ManualReplyHelper.buildPolishUserMessage(
+                adminNote = sourceNote,
+                recentMessages = lastFiveMessages
+            )
+
+            val primaryEndpoint = AiEndpointConfig(
+                apiKey = current.apiKey,
+                provider = current.detectedProvider,
+                modelId = current.selectedModel
+            )
+            val backupEndpoint = if (current.hasBackupConfigured) {
+                AiEndpointConfig(
+                    apiKey = current.backupApiKey,
+                    provider = current.backupProvider,
+                    modelId = current.backupModel
+                )
+            } else {
+                null
+            }
+            val targetLength = if (current.replyLength == ReplyLength.DETAILED) {
+                ReplyLength.DETAILED
+            } else {
+                ReplyLength.NORMAL
+            }
+
+            val outcome = container.failoverExecutor.executeManualDraft(
+                primary = primaryEndpoint,
+                backup = backupEndpoint,
+                invokeAi = { endpoint ->
+                    aiClient.generateReply(
+                        rawApiKey = endpoint.apiKey,
+                        provider = endpoint.provider,
+                        modelId = endpoint.modelId,
+                        systemPrompt = systemPrompt,
+                        senderName = "",
+                        incomingMessage = userContextMessage,
+                        replyLength = targetLength,
+                        systemPromptAlreadyComposed = true
+                    )
+                },
+                onDiagnostic = { stage, detail ->
+                    container.diagnosticsTracker.record(
+                        stage = stage,
+                        detail = detail,
+                        packageName = chat.packageName,
+                        sender = chat.senderName
+                    )
+                }
+            )
+
+            _manualReplyState.update { currentState ->
+                if (currentState.chat?.senderKey != chat.senderKey || currentState.chat.id != chat.id) {
+                    return@update currentState
+                }
+                when (outcome) {
+                    is ManualDraftOutcome.Success -> {
+                        val cleanedDraft = ManualReplyHelper.sanitizeDraft(outcome.reply.replyText)
+                        val backupNote = if (outcome.usedBackup) " · via cadangan" else ""
+                        if (cleanedDraft.isBlank()) {
+                            currentState.copy(
+                                isGenerating = false,
+                                polishPreviewDraft = null,
+                                polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_draft_error)
+                            )
+                        } else {
+                            currentState.copy(
+                                isGenerating = false,
+                                polishPreviewDraft = cleanedDraft,
+                                polishErrorMessage = null,
+                                lastDraftMeta = "${outcome.reply.provider.shortName} · ${outcome.reply.modelId} · ${outcome.reply.latencyMs} ms$backupNote",
+                                lastDraftProvider = outcome.reply.provider.shortName,
+                                lastDraftModelId = outcome.reply.modelId,
+                                lastDraftLatencyMs = outcome.reply.latencyMs,
+                                usedBackup = outcome.usedBackup
+                            )
+                        }
+                    }
+
+                    is ManualDraftOutcome.Failed -> {
+                        val prefix = if (outcome.isKeyOrQuotaIssue) "Cek API key / kuota AI: " else "Gagal merapikan: "
+                        currentState.copy(
+                            isGenerating = false,
+                            polishPreviewDraft = null,
+                            polishErrorMessage = prefix + outcome.finalErrorSummary
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setPolishDefaultGreeting(greeting: com.example.model.DraftGreeting) {
+        prefsRepo.setPolishDefaultGreeting(greeting)
+    }
+
+    fun setPolishDefaultSalutation(salutation: com.example.model.DraftSalutation) {
+        prefsRepo.setPolishDefaultSalutation(salutation)
+    }
+
+    fun savePolishAiRule(rule: String) {
+        prefsRepo.setPolishAiRule(rule)
+        _toastMessage.value = getApplication<Application>().getString(R.string.polish_settings_saved_toast)
+    }
+
+    fun resetPolishAiRule() {
+        prefsRepo.resetPolishAiRule()
+        _toastMessage.value = getApplication<Application>().getString(R.string.polish_settings_reset_toast)
+    }
+
     fun sendManualReply(context: Context) {
         val state = _manualReplyState.value
         val chat = state.chat ?: return
@@ -1495,7 +1829,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             lastDraftLatencyMs = 0L,
                             usedBackup = false,
                             errorMessage = null,
-                            warningMessage = null
+                            warningMessage = null,
+                            polishSourceNote = "",
+                            polishPreviewDraft = null,
+                            isPolishPanelVisible = false,
+                            polishErrorMessage = null
                         )
                     }
                 } else {
