@@ -149,7 +149,13 @@ fun ImportantChatScreen(
     var editingAllowedContact by remember { mutableStateOf<AllowedContact?>(null) }
     var pendingDeleteAllowed by remember { mutableStateOf<AllowedContact?>(null) }
 
-    LaunchedEffect(pendingOpenChatId, threads) {
+    val visibleThreads = remember(threads) {
+        threads.filterNot {
+            it.isGroup || com.example.service.MessageFilterEngine.isSystemNotificationTitle(it.senderName)
+        }
+    }
+
+    LaunchedEffect(pendingOpenChatId, visibleThreads) {
         val targetId = pendingOpenChatId ?: return@LaunchedEffect
         if (allThreadsCount > 0) {
             onOpenRoomByChatId(targetId)
@@ -355,7 +361,7 @@ fun ImportantChatScreen(
                     .testTag("important_search_input")
             )
 
-            // Chip filter: Semua, Belum dibaca, Penting, Grup
+            // Chip filter: Semua, Belum dibaca, Penting
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -384,16 +390,9 @@ fun ImportantChatScreen(
                     testTag = "chat_filter_important",
                     onClick = { onSelectFilter(ChatListFilter.IMPORTANT) }
                 )
-                ChatFilterChipItem(
-                    label = stringResource(R.string.chat_filter_group),
-                    selected = selectedFilter == ChatListFilter.GROUP,
-                    chatColors = chatColors,
-                    testTag = "chat_filter_group",
-                    onClick = { onSelectFilter(ChatListFilter.GROUP) }
-                )
             }
 
-            if (threads.isEmpty()) {
+            if (visibleThreads.isEmpty()) {
                 EmptyImportantChatsState(
                     isFiltered = allThreadsCount > 0 || searchQuery.isNotBlank() || selectedFilter != ChatListFilter.ALL,
                     chatColors = chatColors,
@@ -406,7 +405,7 @@ fun ImportantChatScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp)
                 ) {
-                    items(threads, key = { it.senderKey }) { thread ->
+                    items(visibleThreads, key = { it.senderKey }) { thread ->
                         val canManageAllowed = !(thread.isGroup && ignoreGroups)
                         val allowedEntry = if (canManageAllowed) {
                             AllowedContactHelper.findMatch(thread.senderName, allowedContacts)

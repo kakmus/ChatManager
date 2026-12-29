@@ -51,7 +51,14 @@ data class ImportantChatEntity(
     val originalMessage: String,
     val botReply: String = "",
     val messageCount: Int = 1,
-    val status: String = ImportantChatStatus.BARU.name
+    val status: String = ImportantChatStatus.BARU.name,
+    @ColumnInfo(defaultValue = "") val draftText: String = "",
+    @ColumnInfo(defaultValue = "0") val draftIsAdminEdited: Boolean = false,
+    @ColumnInfo(defaultValue = "") val draftMeta: String = "",
+    @ColumnInfo(defaultValue = "") val draftProvider: String = "",
+    @ColumnInfo(defaultValue = "") val draftModelId: String = "",
+    @ColumnInfo(defaultValue = "0") val draftLatencyMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val draftUsedBackup: Boolean = false
 )
 
 @Entity(
@@ -177,6 +184,77 @@ interface ImportantChatDao {
 
     @Query("DELETE FROM important_chats WHERE senderKey = :senderKey")
     suspend fun deleteBySenderKey(senderKey: String)
+
+    @Query(
+        """
+        UPDATE important_chats
+        SET draftText = :draftText,
+            draftMeta = :draftMeta,
+            draftProvider = :draftProvider,
+            draftModelId = :draftModelId,
+            draftLatencyMs = :draftLatencyMs,
+            draftUsedBackup = :draftUsedBackup,
+            draftIsAdminEdited = 0
+        WHERE id = :id AND draftIsAdminEdited = 0
+        """
+    )
+    suspend fun saveAutoDraftIfNotEdited(
+        id: Long,
+        draftText: String,
+        draftMeta: String,
+        draftProvider: String,
+        draftModelId: String,
+        draftLatencyMs: Long,
+        draftUsedBackup: Boolean
+    ): Int
+
+    @Query(
+        """
+        UPDATE important_chats
+        SET draftText = :draftText,
+            draftMeta = :draftMeta,
+            draftProvider = :draftProvider,
+            draftModelId = :draftModelId,
+            draftLatencyMs = :draftLatencyMs,
+            draftUsedBackup = :draftUsedBackup,
+            draftIsAdminEdited = 0
+        WHERE id = :id
+        """
+    )
+    suspend fun saveManualGeneratedDraft(
+        id: Long,
+        draftText: String,
+        draftMeta: String,
+        draftProvider: String,
+        draftModelId: String,
+        draftLatencyMs: Long,
+        draftUsedBackup: Boolean
+    )
+
+    @Query(
+        """
+        UPDATE important_chats
+        SET draftText = :draftText,
+            draftIsAdminEdited = :isAdminEdited
+        WHERE id = :id
+        """
+    )
+    suspend fun saveAdminDraft(id: Long, draftText: String, isAdminEdited: Boolean)
+
+    @Query(
+        """
+        UPDATE important_chats
+        SET draftText = '',
+            draftMeta = '',
+            draftProvider = '',
+            draftModelId = '',
+            draftLatencyMs = 0,
+            draftUsedBackup = 0,
+            draftIsAdminEdited = 0
+        WHERE id = :id
+        """
+    )
+    suspend fun clearDraft(id: Long)
 }
 
 @Dao
@@ -218,7 +296,7 @@ interface ImportantChatMessageDao {
         ImportantChatEntity::class,
         ImportantChatMessageEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -296,13 +374,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftText` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftIsAdminEdited` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftMeta` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftProvider` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftModelId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftLatencyMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `important_chats` ADD COLUMN `draftUsedBackup` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "balasai_logs.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
             }
         }
     }

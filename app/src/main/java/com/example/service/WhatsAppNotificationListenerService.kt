@@ -19,6 +19,7 @@ import com.example.model.ChatMessageOrigin
 import com.example.model.ImportantCategory
 import com.example.model.LogStatus
 import com.example.model.ReplyMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,19 +92,20 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         val rawTitleExtra = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val rawConversationTitle = extractConversationTitle(notification)
         val rawIsGroupExtra = notification.extras?.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ?: false
-        val extracted = extractMessage(notification, pkg, container.filterEngine)
+        val hasMessagingStyle = hasMessagingStyle(notification)
 
         if (isSummary) {
+            val extractedSummary = extractMessage(notification, pkg, container.filterEngine)
             if (settings.recordIncomingEnabled) {
                 container.incomingMessageRecorder.recordAsync(
                     IncomingDebugRecord(
                         packageName = pkg,
-                        sender = extracted?.senderName ?: rawTitleExtra,
+                        sender = extractedSummary?.senderName ?: rawTitleExtra,
                         conversationTitle = rawConversationTitle,
-                        message = extracted?.messageText.orEmpty(),
-                        isGroup = extracted?.isGroupConversation ?: rawIsGroupExtra,
+                        message = extractedSummary?.messageText.orEmpty(),
+                        isGroup = extractedSummary?.isGroupConversation ?: rawIsGroupExtra,
                         isSummary = true,
-                        isSelfSent = extracted?.isSelfSent ?: false,
+                        isSelfSent = extractedSummary?.isSelfSent ?: false,
                         hasReplyAction = replyAction != null,
                         filterDecision = "SKIP",
                         filterCode = "FLAG_GROUP_SUMMARY",
@@ -115,11 +117,40 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 DiagnosticStage.FILTER_SKIP,
                 "Ringkasan grup (FLAG_GROUP_SUMMARY) dilewati",
                 packageName = pkg,
-                sender = extracted?.senderName.orEmpty()
+                sender = extractedSummary?.senderName.orEmpty()
             )
             return
         }
 
+        if (isSystemNotification(notification, rawTitleExtra, hasMessagingStyle)) {
+            if (settings.recordIncomingEnabled) {
+                val rawFallbackText = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                container.incomingMessageRecorder.recordAsync(
+                    IncomingDebugRecord(
+                        packageName = pkg,
+                        sender = rawTitleExtra,
+                        conversationTitle = rawConversationTitle,
+                        message = rawFallbackText,
+                        isGroup = rawIsGroupExtra,
+                        isSummary = false,
+                        isSelfSent = false,
+                        hasReplyAction = replyAction != null,
+                        filterDecision = "SKIP",
+                        filterCode = SYSTEM_NOTIFICATION_CODE,
+                        filterReason = "Pemberitahuan sistem WhatsApp dilewati"
+                    )
+                )
+            }
+            diag.record(
+                DiagnosticStage.FILTER_SKIP,
+                "[$SYSTEM_NOTIFICATION_CODE] Pemberitahuan sistem WhatsApp dilewati",
+                packageName = pkg,
+                sender = rawTitleExtra
+            )
+            return
+        }
+
+        val extracted = extractMessage(notification, pkg, container.filterEngine)
         if (extracted == null) {
             if (settings.recordIncomingEnabled) {
                 val rawFallbackText = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
@@ -366,6 +397,87 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                     packageName = pkg,
                     sender = extracted.senderName
                 )
+                if (settings.autoDraftInManualMode) {
+                    if (!settings.isConfigured) {
+                        diag.record(
+                            DiagnosticStage.ERROR,
+                            "[MODE_MANUAL] Draf AI otomatis dilewati: API Key/model belum diatur",
+                            packageName = pkg,
+                            sender = extracted.senderName
+                        )
+                    } else {
+                        try {
+                            val currentChat = container.importantChatRepository.getById(upsert.id)
+                            if (currentChat?.draftIsAdminEdited == true) {
+                                diag.record(
+                                    DiagnosticStage.FILTER_SKIP,
+                                    "[MODE_MANUAL] Draf AI otomatis dilewati: draf sudah diedit admin",
+                                    packageName = pkg,
+                                    sender = extracted.senderName
+                                )
+                            } else {
+                                val draftResult = container.generateManualReplyDraft(
+                                    settings = settings,
+                                    senderName = extracted.senderName,
+                                    packageName = pkg,
+                                    incomingMessage = upsert.combinedMessage.ifBlank { extracted.messageText },
+                                    style = ManualReplyStyle.RAMAH,
+                                    adminIntent = ""
+                                )
+                                when (val outcome = draftResult.outcome) {
+                                    is ManualDraftOutcome.Success -> {
+                                        if (draftResult.cleanedDraft.isNotBlank()) {
+                                            val saved = container.importantChatRepository.saveAutoDraftIfAllowed(
+                                                chatId = upsert.id,
+                                                draftText = draftResult.cleanedDraft,
+                                                draftMeta = draftResult.meta,
+                                                provider = draftResult.providerName,
+                                                modelId = draftResult.modelId,
+                                                latencyMs = draftResult.latencyMs,
+                                                usedBackup = draftResult.usedBackup
+                                            )
+                                            diag.record(
+                                                DiagnosticStage.FILTER_SKIP,
+                                                if (saved) {
+                                                    "[MODE_MANUAL] Draf AI otomatis dibuat (${draftResult.meta})"
+                                                } else {
+                                                    "[MODE_MANUAL] Draf AI otomatis dilewati: draf sudah diedit admin"
+                                                },
+                                                packageName = pkg,
+                                                sender = extracted.senderName
+                                            )
+                                        } else {
+                                            diag.record(
+                                                DiagnosticStage.ERROR,
+                                                "[MODE_MANUAL] Draf AI otomatis kosong",
+                                                packageName = pkg,
+                                                sender = extracted.senderName
+                                            )
+                                        }
+                                    }
+
+                                    is ManualDraftOutcome.Failed -> {
+                                        diag.record(
+                                            DiagnosticStage.ERROR,
+                                            "[MODE_MANUAL] Gagal buat draf AI otomatis: ${outcome.finalErrorSummary}",
+                                            packageName = pkg,
+                                            sender = extracted.senderName
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            diag.record(
+                                DiagnosticStage.ERROR,
+                                "[MODE_MANUAL] Error buat draf AI otomatis: ${t.message ?: t.javaClass.simpleName}",
+                                packageName = pkg,
+                                sender = extracted.senderName
+                            )
+                        }
+                    }
+                }
             }
             return
         }
@@ -767,6 +879,13 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         )
     }
 
+    private fun hasMessagingStyle(notification: Notification): Boolean {
+        val style = runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        }.getOrNull()
+        return style != null
+    }
+
     private fun extractConversationTitle(notification: Notification): String {
         val messagingStyle = runCatching {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
@@ -813,6 +932,36 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
+        const val SYSTEM_NOTIFICATION_CODE = "SYSTEM_NOTIFICATION"
+
+        private val SYSTEM_NOTIFICATION_CATEGORIES = setOf(
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_SYSTEM,
+            Notification.CATEGORY_STATUS
+        )
+
+        fun isSystemNotification(
+            notification: Notification,
+            rawTitle: String,
+            hasMessagingStyle: Boolean
+        ): Boolean {
+            val flags = notification.flags
+            if ((flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+            ) {
+                return true
+            }
+            val category = notification.category?.lowercase().orEmpty()
+            if (category in SYSTEM_NOTIFICATION_CATEGORIES) {
+                return true
+            }
+            if (!hasMessagingStyle && MessageFilterEngine.isSystemNotificationTitle(rawTitle)) {
+                return true
+            }
+            return false
+        }
+
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 

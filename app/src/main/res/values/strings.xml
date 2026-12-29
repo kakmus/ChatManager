@@ -437,7 +437,6 @@
     <string name="chat_filter_all">Semua</string>
     <string name="chat_filter_unread">Belum dibaca</string>
     <string name="chat_filter_important">Penting</string>
-    <string name="chat_filter_group">Grup</string>
     <string name="chat_empty_title">Belum Ada Pesan Masuk</string>
     <string name="chat_empty_desc">Semua pesan masuk (kontak pribadi maupun grup, termasuk saat bot mati) akan tercatat otomatis di sini.</string>
     <string name="chat_empty_filtered_title">Tidak Ada Obrolan yang Cocok</string>
@@ -488,4 +487,11 @@
     <string name="polish_settings_reset_desc">Aturan AI Rapikan akan dikembalikan ke teks bawaan aplikasi.</string>
     <string name="polish_settings_saved_toast">Aturan Rapikan tersimpan</string>
     <string name="polish_settings_reset_toast">Aturan Rapikan dikembalikan ke bawaan</string>
+
+    <!-- Draf AI Otomatis (Mode Manual) -->
+    <string name="auto_draft_manual_title">Draf AI otomatis</string>
+    <string name="auto_draft_manual_desc">Buat draf balasan AI otomatis untuk setiap pesan masuk di Mode Manual. Draf tampil di ruang chat untuk diedit dan tidak pernah terkirim otomatis.</string>
+    <string name="auto_draft_manual_no_key_note">Atur API Key terlebih dahulu agar draf AI otomatis dapat dibuat.</string>
+    <string name="room_draft_ai_badge">Draf AI otomatis siap diedit</string>
+    <string name="room_draft_edited_badge">Draf tersimpan (editan admin)</string>
 </resources>

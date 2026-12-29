@@ -35,6 +35,9 @@ import com.example.service.FallbackStatus
 import com.example.service.IncomingMessageClassifier
 import com.example.service.IncomingMessageRecorder
 import com.example.service.ListenerDiagnosticsTracker
+import com.example.service.ManualDraftOutcome
+import com.example.service.ManualReplyHelper
+import com.example.service.ManualReplyStyle
 import com.example.service.MediaInspectionResult
 import com.example.service.MediaReplyCooldownTracker
 import com.example.service.MessageFilterEngine
@@ -50,6 +53,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 private const val DISPATCH_WAKE_LOCK_MS = 300_000L
+
+data class GeneratedManualDraftResult(
+    val outcome: ManualDraftOutcome,
+    val cleanedDraft: String = "",
+    val meta: String = "",
+    val providerName: String = "",
+    val modelId: String = "",
+    val latencyMs: Long = 0L,
+    val usedBackup: Boolean = false
+)
 
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
@@ -165,6 +178,93 @@ class AppContainer(context: Context) {
             serviceTicketContext = serviceTicketContext,
             mediaContext = mediaContext
         )
+    }
+
+    /**
+     * Alur bersama pembuatan draf AI balasan manual (dipakai oleh MainViewModel
+     * maupun auto-draft di WhatsAppNotificationListenerService tanpa duplikasi).
+     * Tidak pernah mengirim balasan otomatis.
+     */
+    suspend fun generateManualReplyDraft(
+        settings: AppSettings,
+        senderName: String,
+        packageName: String,
+        incomingMessage: String,
+        style: ManualReplyStyle = ManualReplyStyle.RAMAH,
+        adminIntent: String = ""
+    ): GeneratedManualDraftResult {
+        val cleanIncoming = incomingMessage.trim()
+        val recentSentLogs = replyLogRepository.getRecentSentForSender(
+            senderName = senderName,
+            packageName = packageName
+        )
+        val basePrompt = buildComposedPrompt(
+            settings = settings,
+            incomingMessage = cleanIncoming,
+            recentSentLogs = recentSentLogs
+        )
+        val finalPrompt = ManualReplyHelper.composeManualDraftPrompt(
+            baseComposedPrompt = basePrompt,
+            style = style,
+            adminIntent = adminIntent
+        )
+        val primaryEndpoint = AiEndpointConfig(
+            apiKey = settings.apiKey,
+            provider = settings.detectedProvider,
+            modelId = settings.selectedModel
+        )
+        val backupEndpoint = if (settings.hasBackupConfigured) {
+            AiEndpointConfig(
+                apiKey = settings.backupApiKey,
+                provider = settings.backupProvider,
+                modelId = settings.backupModel
+            )
+        } else {
+            null
+        }
+
+        val outcome = failoverExecutor.executeManualDraft(
+            primary = primaryEndpoint,
+            backup = backupEndpoint,
+            invokeAi = { endpoint ->
+                aiApiClient.generateReply(
+                    rawApiKey = endpoint.apiKey,
+                    provider = endpoint.provider,
+                    modelId = endpoint.modelId,
+                    systemPrompt = finalPrompt,
+                    senderName = senderName,
+                    incomingMessage = cleanIncoming,
+                    replyLength = settings.replyLength,
+                    systemPromptAlreadyComposed = true
+                )
+            },
+            onDiagnostic = { stage, detail ->
+                diagnosticsTracker.record(
+                    stage = stage,
+                    detail = detail,
+                    packageName = packageName,
+                    sender = senderName
+                )
+            }
+        )
+
+        return when (outcome) {
+            is ManualDraftOutcome.Success -> {
+                val cleaned = ManualReplyHelper.sanitizeDraft(outcome.reply.replyText)
+                val backupNote = if (outcome.usedBackup) " · via cadangan" else ""
+                GeneratedManualDraftResult(
+                    outcome = outcome,
+                    cleanedDraft = cleaned,
+                    meta = "${outcome.reply.provider.shortName} · ${outcome.reply.modelId} · ${outcome.reply.latencyMs} ms$backupNote",
+                    providerName = outcome.reply.provider.shortName,
+                    modelId = outcome.reply.modelId,
+                    latencyMs = outcome.reply.latencyMs,
+                    usedBackup = outcome.usedBackup
+                )
+            }
+
+            is ManualDraftOutcome.Failed -> GeneratedManualDraftResult(outcome = outcome)
+        }
     }
 
     /**

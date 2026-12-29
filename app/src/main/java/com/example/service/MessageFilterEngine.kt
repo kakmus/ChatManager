@@ -264,6 +264,18 @@ class MessageFilterEngine(
         private val UNREAD_SUFFIX_REGEX =
             Regex("\\s*\\(\\d+\\s+(?:new\\s+)?(?:messages?|pesan)\\)\\s*$", RegexOption.IGNORE_CASE)
 
+        val SYSTEM_NOTIFICATION_TITLES = setOf(
+            "whatsapp",
+            "whatsapp business",
+            "wa business",
+            "whatsapp web"
+        )
+
+        fun isSystemNotificationTitle(title: String?): Boolean {
+            val normalized = title?.trim()?.lowercase().orEmpty()
+            return normalized in SYSTEM_NOTIFICATION_TITLES
+        }
+
         fun appLabelFor(packageName: String): String = when (packageName) {
             PKG_WHATSAPP -> "WhatsApp"
             PKG_WHATSAPP_BUSINESS -> "WhatsApp Business"

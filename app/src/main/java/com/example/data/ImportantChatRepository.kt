@@ -341,6 +341,63 @@ class ImportantChatRepository(
         dao.deleteBySenderKey(senderKey)
     }
 
+    suspend fun saveAutoDraftIfAllowed(
+        chatId: Long,
+        draftText: String,
+        draftMeta: String,
+        provider: String = "",
+        modelId: String = "",
+        latencyMs: Long = 0L,
+        usedBackup: Boolean = false
+    ): Boolean {
+        if (chatId <= 0L) return false
+        return dao.saveAutoDraftIfNotEdited(
+            id = chatId,
+            draftText = draftText.take(MAX_ORIGINAL_MESSAGE_CHARS),
+            draftMeta = draftMeta.take(MAX_SUMMARY_CHARS),
+            draftProvider = provider,
+            draftModelId = modelId,
+            draftLatencyMs = latencyMs,
+            draftUsedBackup = usedBackup
+        ) > 0
+    }
+
+    suspend fun saveManualGeneratedDraft(
+        chatId: Long,
+        draftText: String,
+        draftMeta: String,
+        provider: String = "",
+        modelId: String = "",
+        latencyMs: Long = 0L,
+        usedBackup: Boolean = false
+    ) {
+        if (chatId <= 0L) return
+        dao.saveManualGeneratedDraft(
+            id = chatId,
+            draftText = draftText.take(MAX_ORIGINAL_MESSAGE_CHARS),
+            draftMeta = draftMeta.take(MAX_SUMMARY_CHARS),
+            draftProvider = provider,
+            draftModelId = modelId,
+            draftLatencyMs = latencyMs,
+            draftUsedBackup = usedBackup
+        )
+    }
+
+    suspend fun saveAdminDraft(chatId: Long, draftText: String) {
+        if (chatId <= 0L) return
+        val bounded = draftText.take(MAX_ORIGINAL_MESSAGE_CHARS)
+        dao.saveAdminDraft(
+            id = chatId,
+            draftText = bounded,
+            isAdminEdited = bounded.isNotBlank()
+        )
+    }
+
+    suspend fun clearDraft(chatId: Long) {
+        if (chatId <= 0L) return
+        dao.clearDraft(chatId)
+    }
+
     companion object {
         const val MAX_ORIGINAL_MESSAGE_CHARS = 2000
         const val MAX_SINGLE_MESSAGE_CHARS = 2000

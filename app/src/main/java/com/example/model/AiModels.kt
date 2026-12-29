@@ -176,6 +176,7 @@ data class AppSettings(
     val serviceTicketEnabled: Boolean = true,
     val serviceTicketBaseUrl: String = ServiceTicketDefaults.DEFAULT_BASE_URL,
     val replyMode: ReplyMode = ReplyMode.OTOMATIS,
+    val autoDraftInManualMode: Boolean = false,
     val polishDefaultGreeting: DraftGreeting = PolishDraftDefaults.DEFAULT_GREETING,
     val polishDefaultSalutation: DraftSalutation = PolishDraftDefaults.DEFAULT_SALUTATION,
     val polishAiRule: String = PolishDraftDefaults.DEFAULT_RULE

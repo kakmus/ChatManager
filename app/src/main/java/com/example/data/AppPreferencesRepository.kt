@@ -180,6 +180,7 @@ class AppPreferencesRepository(
                 ServiceTicketDefaults.DEFAULT_BASE_URL
             ) ?: ServiceTicketDefaults.DEFAULT_BASE_URL,
             replyMode = ReplyMode.fromString(prefs.getString(KEY_REPLY_MODE, ReplyMode.OTOMATIS.name)),
+            autoDraftInManualMode = prefs.getBoolean(KEY_AUTO_DRAFT_IN_MANUAL_MODE, false),
             polishDefaultGreeting = DraftGreeting.fromId(
                 prefs.getString(KEY_POLISH_DEFAULT_GREETING, PolishDraftDefaults.DEFAULT_GREETING.id)
             ),
@@ -512,6 +513,11 @@ class AppPreferencesRepository(
         _settings.value = _settings.value.copy(replyMode = mode)
     }
 
+    fun setAutoDraftInManualMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DRAFT_IN_MANUAL_MODE, enabled).apply()
+        _settings.value = _settings.value.copy(autoDraftInManualMode = enabled)
+    }
+
     fun setExcludedContacts(raw: String) {
         prefs.edit().putString(KEY_EXCLUDED_CONTACTS, raw.trim()).apply()
         _settings.value = _settings.value.copy(excludedContacts = raw.trim())
@@ -771,6 +777,7 @@ class AppPreferencesRepository(
         private const val KEY_SERVICE_TICKET_ENABLED = "service_ticket_enabled"
         private const val KEY_SERVICE_TICKET_BASE_URL = "service_ticket_base_url"
         private const val KEY_REPLY_MODE = "reply_mode"
+        private const val KEY_AUTO_DRAFT_IN_MANUAL_MODE = "auto_draft_in_manual_mode"
         private const val KEY_POLISH_DEFAULT_GREETING = "polish_default_greeting"
         private const val KEY_POLISH_DEFAULT_SALUTATION = "polish_default_salutation"
         private const val KEY_POLISH_AI_RULE = "polish_ai_rule"

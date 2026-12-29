@@ -190,6 +190,7 @@ fun SettingsScreen(
     onSetReplyLength: (ReplyLength) -> Unit,
     onSetExcludedContacts: (String) -> Unit,
     onSetReplyMode: (ReplyMode) -> Unit = {},
+    onToggleAutoDraftInManualMode: (Boolean) -> Unit = {},
     onToggleWaPersonal: (Boolean) -> Unit,
     onToggleWaBusiness: (Boolean) -> Unit,
     onClearAllLogs: () -> Unit,
@@ -1674,6 +1675,59 @@ fun SettingsScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = settings.replyMode == ReplyMode.MANUAL) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.auto_draft_manual_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.auto_draft_manual_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.autoDraftInManualMode,
+                                    onCheckedChange = onToggleAutoDraftInManualMode,
+                                    modifier = Modifier.testTag("switch_auto_draft_manual_mode")
+                                )
+                            }
+                            if (settings.autoDraftInManualMode && !settings.isConfigured) {
+                                Text(
+                                    text = stringResource(R.string.auto_draft_manual_no_key_note),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }

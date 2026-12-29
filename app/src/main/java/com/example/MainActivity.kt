@@ -451,7 +451,11 @@ private fun BalasAiApp(
 
                                 NavTab.IMPORTANT -> ImportantChatScreen(
                                     threads = filteredImportantThreads,
-                                    allThreadsCount = importantChatThreads.size,
+                                    allThreadsCount = remember(importantChatThreads) {
+                                        importantChatThreads.count {
+                                            !it.isGroup && !com.example.service.MessageFilterEngine.isSystemNotificationTitle(it.senderName)
+                                        }
+                                    },
                                     unresolvedCount = unresolvedImportantCount,
                                     unreadChatsCount = unreadChatCount,
                                     pausedSenderKeys = pausedSenderKeys,
@@ -540,6 +544,7 @@ private fun BalasAiApp(
                                     onSetReplyLength = viewModel::setReplyLength,
                                     onSetExcludedContacts = viewModel::setExcludedContacts,
                                     onSetReplyMode = viewModel::setReplyMode,
+                                    onToggleAutoDraftInManualMode = viewModel::setAutoDraftInManualMode,
                                     onToggleWaPersonal = viewModel::setWaPersonalEnabled,
                                     onToggleWaBusiness = viewModel::setWaBusinessEnabled,
                                     onClearAllLogs = viewModel::clearAllLogs,

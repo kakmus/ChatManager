@@ -714,6 +714,52 @@ fun ImportantChatRoomScreen(
             }
         }
 
+        // Label ringkas saat draf tersimpan / draf AI otomatis ada di kolom ketik
+        AnimatedVisibility(
+            visible = replyState.draftText.isNotBlank() &&
+                !replyState.isPolishPanelVisible &&
+                (!replyState.lastDraftMeta.isNullOrBlank() || replyState.isDraftAdminEdited)
+        ) {
+            Surface(
+                color = chatColors.composerBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("room_draft_status_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = chatColors.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    val labelText = if (replyState.isDraftAdminEdited) {
+                        stringResource(R.string.room_draft_edited_badge)
+                    } else {
+                        val meta = replyState.lastDraftMeta.orEmpty()
+                        if (meta.isNotBlank()) {
+                            "${stringResource(R.string.room_draft_ai_badge)} · $meta"
+                        } else {
+                            stringResource(R.string.room_draft_ai_badge)
+                        }
+                    }
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = chatColors.metaText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         // Bilah ketik bawah bergaya WhatsApp
         Surface(
             color = chatColors.composerBg,
