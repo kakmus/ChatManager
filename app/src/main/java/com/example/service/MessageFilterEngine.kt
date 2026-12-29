@@ -1,7 +1,9 @@
 package com.example.service
 
 import com.example.data.AllowedContactHelper
+import com.example.data.ContactMatchResult
 import com.example.model.AppSettings
+import com.example.model.ContactReplyRule
 import com.example.model.ReplyMode
 import java.util.concurrent.ConcurrentHashMap
 
@@ -13,7 +15,8 @@ data class IncomingMessageCandidate(
     val isSummaryNotification: Boolean,
     val isSelfSent: Boolean = false,
     val messageTimestamp: Long = 0L,
-    val conversationTitle: String = ""
+    val conversationTitle: String = "",
+    val phoneNumber: String? = null
 )
 
 sealed class FilterDecision {
@@ -85,9 +88,25 @@ class MessageFilterEngine(
             }
         }
 
+        // Contact rule check: "Jangan balas" blocks auto-reply and auto-draft immediately
+        val contactMatch = AllowedContactHelper.matchIncoming(
+            senderName = sender,
+            phoneNumber = candidate.phoneNumber,
+            contacts = settings.allowedContacts
+        )
+        if (contactMatch is ContactMatchResult.Single &&
+            contactMatch.contact.replyRule == ContactReplyRule.NEVER_REPLY
+        ) {
+            return FilterDecision.Skip(
+                "Kontak disetel: Jangan balas",
+                shouldLog = true,
+                code = "CONTACT_NEVER_REPLY"
+            )
+        }
+
         // Allowlist check (after excludedContacts; empty list blocks everyone)
         if (settings.onlyAllowedEnabled &&
-            !AllowedContactHelper.isAllowed(sender, settings.allowedContacts)
+            !AllowedContactHelper.isAllowed(sender, settings.allowedContacts, candidate.phoneNumber)
         ) {
             return FilterDecision.Skip(
                 "Pengirim tidak ada di daftar yang diizinkan",

@@ -24,7 +24,8 @@ data class QueuedReplyTask<T>(
     val logRowId: Long = 0L,
     val token: Long,
     val latestMessage: String = "",
-    val latestTimestamp: Long = 0L
+    val latestTimestamp: Long = 0L,
+    val phoneNumber: String? = null
 ) {
     val actualWaitedMs: Long
         get() = (dispatchedAtMs - enqueuedAtMs).coerceAtLeast(0L)
@@ -95,7 +96,8 @@ class ReplyQueueScheduler<T>(
         var logRowId: Long,
         var token: Long,
         var timerJob: Job? = null,
-        var latestTimestamp: Long = 0L
+        var latestTimestamp: Long = 0L,
+        var phoneNumber: String? = null
     )
 
     private val lock = Any()
@@ -128,7 +130,8 @@ class ReplyQueueScheduler<T>(
         messageText: String,
         delaySeconds: Int,
         payload: T?,
-        messageTimestamp: Long = 0L
+        messageTimestamp: Long = 0L,
+        phoneNumber: String? = null
     ): EnqueueResult {
         val cleanText = messageText.trim()
         val normalized = normalize(cleanText)
@@ -163,6 +166,7 @@ class ReplyQueueScheduler<T>(
                 existing.bufferedMessages.add(cleanText)
                 existing.latestNormalizedText = normalized
                 existing.latestTimestamp = messageTimestamp
+                if (!phoneNumber.isNullOrBlank()) existing.phoneNumber = phoneNumber
                 if (payload != null) existing.payload = payload
                 existing.delaySeconds = clampedDelaySec
                 existing.scheduledAtMs = now + delayMs
@@ -206,7 +210,8 @@ class ReplyQueueScheduler<T>(
                     scheduledAtMs = newScheduled,
                     logRowId = 0L,
                     token = newToken,
-                    latestTimestamp = messageTimestamp
+                    latestTimestamp = messageTimestamp,
+                    phoneNumber = phoneNumber
                 )
                 activeEntries[senderKey] = newEntry
                 entryToken = newToken
@@ -313,6 +318,7 @@ class ReplyQueueScheduler<T>(
                     enqueuedAtMs = entry.enqueuedAtMs,
                     scheduledAtMs = entry.scheduledAtMs,
                     dispatchedAtMs = now,
+                    phoneNumber = entry.phoneNumber,
                     logRowId = entry.logRowId,
                     token = entry.token,
                     latestMessage = entry.bufferedMessages.last(),

@@ -301,6 +301,24 @@ object CustomRulesManager {
         return hasActivePreset || hasActiveText || hasActiveFile || hasActiveGitHubRules
     }
 
+    /**
+     * Mengecek apakah data toko resmi tersedia (teks aturan kustom, file aturan kustom,
+     * atau dokumen GitHub yang dipilih). Preset kepribadian saja TIDAK dihitung sebagai data harga/toko.
+     */
+    fun hasActiveStoreData(
+        settings: AppSettings,
+        githubManifest: GitHubSourceManifest?
+    ): Boolean {
+        val hasActiveText = settings.customRulesTextEnabled && settings.customRulesText.isNotBlank()
+        val hasActiveFile = settings.customRulesFileEnabled && settings.customRulesFileContent.isNotBlank()
+        val hasActiveGitHubDocs = settings.githubSourceEnabled &&
+            settings.githubHasSyncedOnce &&
+            githubManifest?.files?.any { file ->
+                file.path in settings.githubSelectedPaths
+            } == true
+        return hasActiveText || hasActiveFile || hasActiveGitHubDocs
+    }
+
     private fun queryDisplayName(context: Context, uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

@@ -1,7 +1,12 @@
 package com.example.service
 
 import com.example.data.ServiceTicketRepository
+import com.example.model.CustomReplyDefaults
+import com.example.model.CustomReplyProfile
 import com.example.model.ImportantCategory
+import com.example.model.MessageKind
+import com.example.model.ReplyActionType
+import com.example.model.ReplyMode
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -110,10 +115,358 @@ object IncomingMessageClassifier {
         """(?i)^(?:foto|photo|gambar|image|gif|video|pesan\s+suara|voice\s+message|voice\s+note|audio|dokumen|document|file|pdf|lampiran|[:\-–•.,!?()\s])+$"""
     )
 
+    private val COMPLAINT_OR_WARRANTY_PHRASES = listOf(
+        "komplain",
+        "complain",
+        "garansi",
+        "warranty",
+        "klaim",
+        "claim",
+        "rusak lagi",
+        "masalah lagi",
+        "bermasalah lagi",
+        "error lagi",
+        "kambuh",
+        "refund",
+        "ganti rugi",
+        "uang kembali",
+        "kecewa",
+        "data hilang",
+        "belum beres",
+        "blm beres",
+        "ga beres",
+        "gak beres",
+        "tidak beres",
+        "tetap rusak",
+        "tetep rusak",
+        "masih rusak",
+        "retur",
+        "return",
+        "servis ulang",
+        "service ulang",
+        "minta ganti"
+    )
+
+    private val NEGO_PHRASES = listOf(
+        "nego",
+        "bisa kurang",
+        "kurang dikit",
+        "kurang sedikit",
+        "kurangin",
+        "diskon",
+        "potongan harga",
+        "harga pas",
+        "pasnya",
+        "tawar",
+        "ditawar",
+        "minta murah",
+        "kemahalan",
+        "mahal banget",
+        "mahal amat",
+        "budget kurang",
+        "harga teman",
+        "harga dulur",
+        "cicil",
+        "kredit",
+        "dp dulu"
+    )
+
+    private val ADDRESS_PHRASES = listOf(
+        "alamat",
+        "lokasi",
+        "share loc",
+        "shareloc",
+        "gmaps",
+        "google maps",
+        "maps",
+        "dimana",
+        "di mana",
+        "dmn",
+        "sebelah mana",
+        "patokan",
+        "ancer",
+        "jalan apa",
+        "daerah mana",
+        "tokonya mana",
+        "konternya mana",
+        "outletnya mana",
+        "cabang",
+        "posisi toko",
+        "lokasi toko",
+        "arah ke toko"
+    )
+
+    private val OPENING_HOURS_PHRASES = listOf(
+        "jam buka",
+        "buka jam",
+        "tutup jam",
+        "jam tutup",
+        "jam operasional",
+        "operasional",
+        "jam kerja",
+        "jadwal buka",
+        "buka gak",
+        "buka ga",
+        "buka nggak",
+        "buka tidak",
+        "buka ndak",
+        "buka kah",
+        "masih buka",
+        "sudah buka",
+        "udah buka",
+        "udh buka",
+        "sdh buka",
+        "lagi buka",
+        "hari ini buka",
+        "besok buka",
+        "minggu buka",
+        "sabtu buka",
+        "libur",
+        "kapan buka",
+        "jam berapa buka",
+        "jam berapa tutup"
+    )
+
+    private val PRICE_PHRASES = listOf(
+        "harga",
+        "biaya",
+        "tarif",
+        "ongkos",
+        "pricelist",
+        "price list",
+        "kena berapa",
+        "habis berapa",
+        "total berapa",
+        "estimasi biaya",
+        "estimasi harga",
+        "ganti lcd",
+        "ganti layar",
+        "ganti baterai",
+        "ganti batre",
+        "ganti batrai",
+        "ganti konektor",
+        "ganti ic",
+        "ganti kaca",
+        "ganti touchscreen",
+        "ganti ts",
+        "service lcd",
+        "servis lcd",
+        "servis baterai",
+        "servis mati",
+        "benerin",
+        "perbaikan",
+        "stok",
+        "stock",
+        "ready gak",
+        "ready ga",
+        "ready nggak",
+        "brp"
+    )
+
+    private val SERVICE_STATUS_PHRASES = listOf(
+        "sudah jadi",
+        "udah jadi",
+        "udh jadi",
+        "sdh jadi",
+        "belum jadi",
+        "blm jadi",
+        "kapan jadi",
+        "cek servis",
+        "cek service",
+        "cek status",
+        "status servis",
+        "status service",
+        "progres",
+        "progress",
+        "gimana hp",
+        "gimana perkembangan",
+        "sudah selesai",
+        "udah selesai",
+        "udh selesai",
+        "siap diambil",
+        "bisa diambil",
+        "sudah bisa diambil",
+        "udah bisa diambil"
+    )
+
+    private val EXPLICIT_GREETING_TOKENS = setOf(
+        "halo", "hallo", "hello", "hai", "hi", "hey", "hei",
+        "assalamualaikum", "assalamu'alaikum", "assalammualaikum", "asalamualaikum", "salam", "slm",
+        "selamat", "pagi", "siang", "sore", "malam", "mlm",
+        "permisi", "misi", "punten"
+    )
+
+    private val GREETING_TOKENS = EXPLICIT_GREETING_TOKENS + setOf(
+        "p", "ping", "test", "tes",
+        "min", "admin", "kak", "ka", "bang", "bg", "mas", "mbak", "mba",
+        "bos", "boss", "om", "pak", "bapak", "bu", "ibu", "gan", "sis", "bro",
+        "terima", "kasih", "makasih", "mksh", "thanks", "thank", "you", "tq",
+        "ok", "oke", "okey", "okay", "siap", "baik", "sip", "sipp", "ya", "yap", "iya"
+    )
+
+    private val TIME_BEFORE_BERAPA_REGEX = Regex("""\b(?:jam|pukul|tgl|tanggal|hari)\s+berapa\b""")
+    private val STANDALONE_BERAPA_REGEX = Regex("""\bberapa\b""")
+    private val NON_ALNUM_SPACE_REGEX = Regex("""[^\p{L}\p{N}'\s]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    private val UNSURE_REPLY_MARKERS = listOf(
+        "belum ada datanya",
+        "tidak ada di data",
+        "tidak tersedia di data",
+        "belum tersedia di data",
+        "belum bisa memastikan harga",
+        "tidak bisa memastikan harga",
+        "belum bisa memastikan status",
+        "tidak mengetahui status",
+        "kurang yakin",
+        "perlu dicek admin",
+        "tanyakan langsung ke admin",
+        "konfirmasi ke admin",
+        "saya belum punya informasi",
+        "[isi "
+    )
+
     fun isLostReceipt(message: String): Boolean {
         if (message.isBlank()) return false
-        val normalized = message.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+        val normalized = message.lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ").trim()
         return LOST_RECEIPT_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }
+    }
+
+    fun isComplaintOrWarranty(message: String): Boolean {
+        if (message.isBlank()) return false
+        val normalized = message.lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ").trim()
+        return COMPLAINT_OR_WARRANTY_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }
+    }
+
+    fun isComplaintWarrantyOrNego(message: String, ownerHandoffPhrases: String = ""): Boolean {
+        if (message.isBlank()) return false
+        if (isComplaintOrWarranty(message)) return true
+        val normalized = message.lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ").trim()
+        if (NEGO_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }) return true
+        if (ownerHandoffPhrases.isNotBlank()) {
+            val phraseMatch = OwnerHandoffManager.findMatchingPhraseWithCategory(message, ownerHandoffPhrases)
+            if (phraseMatch?.category == ImportantCategory.KOMPLAIN) return true
+        }
+        return false
+    }
+
+    /**
+     * Mengklasifikasikan semua jenis intent yang terdeteksi dalam satu pesan.
+     * Digunakan untuk mode Full Otomatis, Semi Otomatis, dan Custom (aturan pesan campuran:
+     * pilih tindakan paling ketat Manual > Draf > Otomatis).
+     */
+    fun classifyMessageKinds(
+        message: String,
+        ownerHandoffPhrases: String = ""
+    ): Set<MessageKind> {
+        val clean = message.trim()
+        if (clean.isEmpty()) return setOf(MessageKind.LAINNYA)
+        val normalized = clean.lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ").trim()
+        val kinds = LinkedHashSet<MessageKind>()
+
+        if (isComplaintWarrantyOrNego(clean, ownerHandoffPhrases)) {
+            kinds.add(MessageKind.KOMPLAIN_GARANSI_NEGO)
+        }
+
+        if (ServiceTicketRepository.extractServiceCodes(clean).isNotEmpty() ||
+            ServiceTicketRepository.isStatusInquiryWithoutCode(clean) ||
+            isLostReceipt(clean) ||
+            SERVICE_STATUS_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }
+        ) {
+            kinds.add(MessageKind.STATUS_SERVIS)
+        }
+
+        val withoutTimeBerapa = normalized.replace(TIME_BEFORE_BERAPA_REGEX, " ")
+        if (PRICE_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) } ||
+            STANDALONE_BERAPA_REGEX.containsMatchIn(withoutTimeBerapa)
+        ) {
+            kinds.add(MessageKind.HARGA)
+        }
+
+        if (ADDRESS_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }) {
+            kinds.add(MessageKind.ALAMAT)
+        }
+
+        if (OPENING_HOURS_PHRASES.any { OwnerHandoffManager.containsWholePhrase(normalized, it) }) {
+            kinds.add(MessageKind.JAM_BUKA)
+        }
+
+        val strippedTokens = normalized
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
+            .split(' ')
+            .filter { it.isNotBlank() }
+
+        val hasExplicitGreetingToken = strippedTokens.any { it in EXPLICIT_GREETING_TOKENS }
+        if (kinds.isEmpty()) {
+            val isPureGreeting = strippedTokens.isNotEmpty() &&
+                strippedTokens.size <= 8 &&
+                strippedTokens.all { it in GREETING_TOKENS }
+            if (isPureGreeting) {
+                kinds.add(MessageKind.SAPAAN)
+            } else {
+                kinds.add(MessageKind.LAINNYA)
+            }
+        } else if (hasExplicitGreetingToken) {
+            kinds.add(MessageKind.SAPAAN)
+        }
+
+        return kinds
+    }
+
+    /**
+     * Menentukan tindakan efektif berdasarkan mode balasan dan himpunan jenis pesan.
+     * Untuk pesan campuran, selalu memilih tindakan paling ketat (Manual > Draf > Otomatis).
+     */
+    fun resolveEffectiveAction(
+        mode: ReplyMode,
+        customProfile: CustomReplyProfile?,
+        kinds: Set<MessageKind>
+    ): ReplyActionType {
+        val safeKinds = kinds.ifEmpty { setOf(MessageKind.LAINNYA) }
+        return when (mode) {
+            ReplyMode.MANUAL -> ReplyActionType.MANUAL
+            ReplyMode.OTOMATIS -> {
+                val rules = CustomReplyDefaults.fullAutoRules()
+                ReplyActionType.strictestOf(safeKinds.map { rules[it] ?: ReplyActionType.AUTO })
+            }
+            ReplyMode.SEMI_OTOMATIS -> {
+                val rules = CustomReplyDefaults.semiRules()
+                ReplyActionType.strictestOf(safeKinds.map { rules[it] ?: ReplyActionType.DRAFT })
+            }
+            ReplyMode.CUSTOM -> {
+                val profile = customProfile ?: CustomReplyDefaults.defaultProfile()
+                ReplyActionType.strictestOf(safeKinds.map { profile.actionFor(it) })
+            }
+        }
+    }
+
+    fun buildReplyModeGuardPromptSection(
+        replyMode: ReplyMode,
+        detectedKinds: Set<MessageKind>,
+        hasStoreData: Boolean,
+        hasVerifiedTicketData: Boolean
+    ): String {
+        if (replyMode == ReplyMode.MANUAL) return ""
+        val lines = mutableListOf<String>()
+        lines.add("[PENGAMAN MODE BALASAN (${replyMode.label.uppercase(Locale.ROOT)})]")
+        lines.add("- Jangan mengarang harga, stok, estimasi biaya/waktu, status servis, atau janji garansi.")
+        lines.add("- Jika kamu ragu, informasi yang ditanyakan tidak tersedia di data resmi di atas, atau pesan menyangkut komplain/garansi/nego, JANGAN menebak: sertakan tag [ADMIN|LAINNYA|alasan singkat] agar jawaban dialihkan menjadi draf untuk ditinjau admin.")
+        if (MessageKind.HARGA in detectedKinds && !hasStoreData) {
+            lines.add("- Data harga toko resmi tidak tersedia: wajib tandai [ADMIN|CEK_HARGA|data harga tidak tersedia].")
+        }
+        if (MessageKind.STATUS_SERVIS in detectedKinds && !hasVerifiedTicketData) {
+            lines.add("- Data tiket servis resmi tidak ditemukan untuk pesan ini: wajib tandai [ADMIN|CEK_STATUS|data tiket tidak ditemukan].")
+        }
+        if (MessageKind.KOMPLAIN_GARANSI_NEGO in detectedKinds) {
+            lines.add("- Pesan terkait komplain/garansi/nego: wajib tandai [ADMIN|KOMPLAIN|perlu tinjauan admin].")
+        }
+        return lines.joinToString("\n")
+    }
+
+    fun isUnsureAiReply(replyText: String): Boolean {
+        val clean = replyText.lowercase(Locale.ROOT).replace(MULTI_SPACE_REGEX, " ").trim()
+        if (clean.isEmpty()) return true
+        return UNSURE_REPLY_MARKERS.any { clean.contains(it) }
     }
 
     /**

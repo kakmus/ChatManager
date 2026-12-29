@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,10 +77,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AllowedContactHelper
+import com.example.data.ContactMatchResult
 import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
 import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
+import com.example.model.ContactReplyRule
+import com.example.model.CustomerStatus
 import com.example.model.DraftGreeting
 import com.example.model.DraftSalutation
 import com.example.model.ImportantCategory
@@ -87,7 +92,9 @@ import com.example.model.ReplyTemplate
 import com.example.model.ReplyTemplateGroup
 import com.example.service.ManualReplyStyle
 import com.example.ui.components.AllowedContactDeleteConfirmDialog
-import com.example.ui.components.AllowedContactDialog
+import com.example.ui.components.BalasAiContactDialog
+import com.example.ui.components.ContactReplyRuleBadge
+import com.example.ui.components.CustomerStatusBadge
 import com.example.ui.components.NewChatBottomSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.ChatColors
@@ -107,12 +114,15 @@ fun ImportantChatScreen(
     unreadChatsCount: Int,
     pausedSenderKeys: Set<String>,
     selectedFilter: ChatListFilter,
+    selectedCustomerStatusFilter: CustomerStatus? = null,
     searchQuery: String,
     activeRoomThread: ImportantChatThread?,
     activeRoomMessages: List<ImportantChatMessageEntity>,
     manualReplyState: ManualReplyUiState,
     pendingOpenChatId: Long?,
     onSelectFilter: (ChatListFilter) -> Unit,
+    onSelectCustomerStatusFilter: (CustomerStatus?) -> Unit = {},
+    onUpdateContactCustomerStatus: (contactKey: String, newStatus: CustomerStatus) -> Unit = { _, _ -> },
     onSearchChange: (String) -> Unit,
     onOpenRoom: (ImportantChatThread) -> Unit,
     onOpenRoomByChatId: (Long) -> Unit,
@@ -122,6 +132,8 @@ fun ImportantChatScreen(
     onSelectManualReplyStyle: (ManualReplyStyle) -> Unit,
     onManualReplyDraftChange: (String) -> Unit,
     onGenerateManualReplyDraft: () -> Unit,
+    onRegenerateManualReplyDraft: () -> Unit = {},
+    onMarkDraftWrong: () -> Unit = {},
     onStartPolishDraft: () -> Unit = {},
     onSelectPolishGreeting: (DraftGreeting) -> Unit = {},
     onSelectPolishSalutation: (DraftSalutation) -> Unit = {},
@@ -141,6 +153,24 @@ fun ImportantChatScreen(
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
     onUpdateAllowedContact: (oldIdentifier: String, newIdentifier: String, newAlias: String) -> Boolean = { _, _, _ -> false },
     onRemoveAllowedContact: (identifier: String) -> Unit = {},
+    onSaveContact: (contact: AllowedContact, editingKey: String?) -> Result<AllowedContact> = { contact, editingKey ->
+        val ok = if (editingKey.isNullOrBlank()) {
+            onAddAllowedContact(contact.identifier, contact.alias)
+        } else {
+            onUpdateAllowedContact(editingKey, contact.identifier, contact.alias)
+        }
+        if (ok) Result.success(contact) else Result.failure(IllegalArgumentException("Gagal menyimpan kontak."))
+    },
+    onRemoveContactByKey: (String) -> Unit = onRemoveAllowedContact,
+    isAiConfigured: Boolean = false,
+    newChatPolishState: ManualReplyUiState = ManualReplyUiState(),
+    onStartNewChatPolish: (String) -> Unit = {},
+    onSelectNewChatPolishGreeting: (DraftGreeting) -> Unit = {},
+    onSelectNewChatPolishSalutation: (DraftSalutation) -> Unit = {},
+    onApplyNewChatPolishDraft: () -> String? = { null },
+    onRetryNewChatPolishDraft: () -> Unit = {},
+    onCancelNewChatPolishDraft: () -> Unit = {},
+    onResetNewChatPolish: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chatColors = rememberChatColors()
@@ -164,43 +194,41 @@ fun ImportantChatScreen(
     }
 
     pendingAddIdentifier?.let { identifier ->
-        AllowedContactDialog(
-            title = stringResource(R.string.allowed_add_to_reply_list),
-            initialIdentifier = identifier,
-            initialAlias = "",
-            existingContacts = allowedContacts,
-            editingIdentifier = null,
-            identifierReadOnly = true,
-            aliasLabel = stringResource(R.string.allowed_custom_name_label),
+        val isPhoneTitle = AllowedContact.isPhoneLikeString(identifier)
+        val prefillPhone = when {
+            activeRoomThread?.senderName == identifier && !manualReplyState.knownPhoneNumber.isNullOrBlank() ->
+                manualReplyState.knownPhoneNumber
+            isPhoneTitle -> identifier
+            else -> ""
+        }
+        BalasAiContactDialog(
+            title = stringResource(R.string.contacts_dialog_save_from_chat_title),
+            initialName = if (isPhoneTitle) "" else identifier,
+            initialWaNumber = prefillPhone,
+            initialWaNotificationName = if (isPhoneTitle) "" else identifier,
+            defaultInAllowlist = true,
             onDismiss = { pendingAddIdentifier = null },
-            onConfirm = { id, alias ->
-                if (onAddAllowedContact(id, alias)) {
+            onSave = { draft, editingKey ->
+                val result = onSaveContact(draft, editingKey)
+                if (result.isSuccess) {
                     pendingAddIdentifier = null
-                    true
-                } else {
-                    false
                 }
+                result
             }
         )
     }
 
     editingAllowedContact?.let { target ->
-        AllowedContactDialog(
-            title = stringResource(R.string.allowed_edit_alias_title),
-            initialIdentifier = target.identifier,
-            initialAlias = target.alias,
-            existingContacts = allowedContacts,
-            editingIdentifier = target.identifier,
-            identifierReadOnly = true,
-            aliasLabel = stringResource(R.string.allowed_custom_name_label),
+        BalasAiContactDialog(
+            title = stringResource(R.string.contacts_dialog_edit_title),
+            initialContact = target,
             onDismiss = { editingAllowedContact = null },
-            onConfirm = { id, alias ->
-                if (onUpdateAllowedContact(target.identifier, id, alias)) {
+            onSave = { draft, editingKey ->
+                val result = onSaveContact(draft, editingKey)
+                if (result.isSuccess) {
                     editingAllowedContact = null
-                    true
-                } else {
-                    false
                 }
+                result
             }
         )
     }
@@ -210,7 +238,7 @@ fun ImportantChatScreen(
             contact = target,
             onDismiss = { pendingDeleteAllowed = null },
             onConfirm = {
-                onRemoveAllowedContact(target.identifier)
+                onRemoveContactByKey(target.effectiveKey)
                 pendingDeleteAllowed = null
             }
         )
@@ -227,6 +255,8 @@ fun ImportantChatScreen(
             onSelectStyle = onSelectManualReplyStyle,
             onDraftChange = onManualReplyDraftChange,
             onGenerateDraft = onGenerateManualReplyDraft,
+            onRegenerateDraft = onRegenerateManualReplyDraft,
+            onMarkDraftWrong = onMarkDraftWrong,
             onStartPolishDraft = onStartPolishDraft,
             onSelectPolishGreeting = onSelectPolishGreeting,
             onSelectPolishSalutation = onSelectPolishSalutation,
@@ -244,6 +274,7 @@ fun ImportantChatScreen(
             onRequestAddAllowed = { pendingAddIdentifier = activeRoomThread.senderName },
             onRequestEditAllowedAlias = { editingAllowedContact = it },
             onRequestRemoveAllowed = { pendingDeleteAllowed = it },
+            onUpdateContactCustomerStatus = onUpdateContactCustomerStatus,
             replyTemplates = replyTemplates,
             replyTemplateGroups = replyTemplateGroups,
             modifier = modifier
@@ -255,6 +286,16 @@ fun ImportantChatScreen(
         NewChatBottomSheet(
             templates = replyTemplates,
             groups = replyTemplateGroups,
+            contacts = allowedContacts,
+            isAiConfigured = isAiConfigured,
+            polishState = newChatPolishState,
+            onStartPolish = onStartNewChatPolish,
+            onSelectPolishGreeting = onSelectNewChatPolishGreeting,
+            onSelectPolishSalutation = onSelectNewChatPolishSalutation,
+            onApplyPolishDraft = onApplyNewChatPolishDraft,
+            onRetryPolishDraft = onRetryNewChatPolishDraft,
+            onCancelPolishDraft = onCancelNewChatPolishDraft,
+            onResetPolish = onResetNewChatPolish,
             onAddAllowedContact = onAddAllowedContact,
             onInfoMessage = onInfoMessage,
             onDismiss = { showNewChatSheet = false }
@@ -390,11 +431,26 @@ fun ImportantChatScreen(
                     testTag = "chat_filter_important",
                     onClick = { onSelectFilter(ChatListFilter.IMPORTANT) }
                 )
+                CustomerStatus.entries.forEach { status ->
+                    val isStatusSelected = selectedCustomerStatusFilter == status
+                    ChatFilterChipItem(
+                        label = status.label,
+                        selected = isStatusSelected,
+                        chatColors = chatColors,
+                        testTag = "chat_filter_status_${status.id}",
+                        onClick = {
+                            onSelectCustomerStatusFilter(if (isStatusSelected) null else status)
+                        }
+                    )
+                }
             }
 
             if (visibleThreads.isEmpty()) {
                 EmptyImportantChatsState(
-                    isFiltered = allThreadsCount > 0 || searchQuery.isNotBlank() || selectedFilter != ChatListFilter.ALL,
+                    isFiltered = allThreadsCount > 0 ||
+                        searchQuery.isNotBlank() ||
+                        selectedFilter != ChatListFilter.ALL ||
+                        selectedCustomerStatusFilter != null,
                     chatColors = chatColors,
                     modifier = Modifier
                         .fillMaxSize()
@@ -407,11 +463,13 @@ fun ImportantChatScreen(
                 ) {
                     items(visibleThreads, key = { it.senderKey }) { thread ->
                         val canManageAllowed = !(thread.isGroup && ignoreGroups)
-                        val allowedEntry = if (canManageAllowed) {
-                            AllowedContactHelper.findMatch(thread.senderName, allowedContacts)
+                        val contactMatch = if (canManageAllowed) {
+                            AllowedContactHelper.matchIncoming(thread.senderName, null, allowedContacts)
                         } else {
-                            null
+                            ContactMatchResult.None
                         }
+                        val allowedEntry = (contactMatch as? ContactMatchResult.Single)?.contact
+                        val ambiguousCount = (contactMatch as? ContactMatchResult.Ambiguous)?.contacts?.size ?: 0
                         val displayName = if (canManageAllowed) {
                             AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
                         } else {
@@ -423,6 +481,7 @@ fun ImportantChatScreen(
                             isPaused = thread.senderKey in pausedSenderKeys,
                             canManageAllowed = canManageAllowed,
                             allowedEntry = allowedEntry,
+                            ambiguousCount = ambiguousCount,
                             chatColors = chatColors,
                             yesterdayLabel = yesterdayLabel,
                             botPrefix = botPrefix,
@@ -495,7 +554,7 @@ private fun ChatFilterChipItem(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ChatThreadListRow(
     thread: ImportantChatThread,
@@ -503,6 +562,7 @@ private fun ChatThreadListRow(
     isPaused: Boolean,
     canManageAllowed: Boolean,
     allowedEntry: AllowedContact?,
+    ambiguousCount: Int = 0,
     chatColors: ChatColors,
     yesterdayLabel: String,
     botPrefix: String,
@@ -642,10 +702,11 @@ private fun ChatThreadListRow(
                     }
                 }
 
-                if (thread.isImportant || isPaused) {
-                    Row(
+                if (thread.isImportant || isPaused || ambiguousCount > 1 || allowedEntry != null) {
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 1.dp)
                     ) {
                         if (thread.isImportant) {
@@ -664,18 +725,38 @@ private fun ChatThreadListRow(
                                 )
                             }
                         }
+                        if (allowedEntry != null) {
+                            CustomerStatusBadge(
+                                status = allowedEntry.customerStatus,
+                                modifier = Modifier.testTag("thread_customer_status_${thread.senderKey}")
+                            )
+                        }
+                        if (ambiguousCount > 1) {
+                            StatusPill(
+                                text = stringResource(R.string.contacts_ambiguous_badge, ambiguousCount),
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        } else if (allowedEntry != null && allowedEntry.replyRule != ContactReplyRule.FOLLOW_MODE) {
+                            ContactReplyRuleBadge(rule = allowedEntry.replyRule)
+                        }
                         if (isPaused) {
-                            Icon(
-                                imageVector = Icons.Filled.PauseCircle,
-                                contentDescription = stringResource(R.string.chat_label_bot_paused),
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.chat_label_bot_paused),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PauseCircle,
+                                    contentDescription = stringResource(R.string.chat_label_bot_paused),
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_label_bot_paused),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
                         }
                     }
                 }
@@ -689,7 +770,7 @@ private fun ChatThreadListRow(
             ) {
                 if (allowedEntry == null) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.allowed_add_to_reply_list)) },
+                        text = { Text(stringResource(R.string.contacts_save_from_chat_action)) },
                         leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
                         onClick = {
                             showLongPressMenu = false
@@ -699,7 +780,7 @@ private fun ChatThreadListRow(
                     )
                 } else {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.allowed_edit_alias_action)) },
+                        text = { Text(stringResource(R.string.contacts_edit_from_chat_action)) },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = {
                             showLongPressMenu = false

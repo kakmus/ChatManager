@@ -161,4 +161,38 @@ class PolishDraftTest {
             ManualReplyHelper.findPlaceholders("Biaya sekitar [isi harga], selesai [isi estimasi].")
         )
     }
+
+    @Test
+    fun composePolishDraftPrompt_newChatNoHistoryGuardsAgainstFabricationAndLeavesRoomUnchanged() {
+        val newChatPrompt = ManualReplyHelper.composePolishDraftPrompt(
+            ruleTemplate = PolishDraftDefaults.DEFAULT_RULE,
+            greeting = DraftGreeting.HALO,
+            salutation = DraftSalutation.KAK,
+            customAlias = null,
+            customerMessagesForGreetingCheck = emptyList(),
+            isNewChatNoHistory = true
+        )
+        assertTrue(newChatPrompt.contains("chat baru tanpa riwayat"))
+        assertTrue(newChatPrompt.contains("Jangan mengarang konteks"))
+        assertTrue(newChatPrompt.contains("harga"))
+        assertTrue(newChatPrompt.contains("Jangan menyebut nama pelanggan apa pun"))
+        assertFalse(newChatPrompt.contains("jadi awali dengan Waalaikumsalam"))
+
+        val roomPrompt = ManualReplyHelper.composePolishDraftPrompt(
+            ruleTemplate = PolishDraftDefaults.DEFAULT_RULE,
+            greeting = DraftGreeting.HALO,
+            salutation = DraftSalutation.KAK,
+            customAlias = null,
+            customerMessagesForGreetingCheck = emptyList(),
+            isNewChatNoHistory = false
+        )
+        assertFalse(roomPrompt.contains("chat baru tanpa riwayat"))
+
+        val emptyHistoryUserMsg = ManualReplyHelper.buildPolishUserMessage(
+            adminNote = "mau tanya unit sudah dicek?",
+            recentMessages = emptyList()
+        )
+        assertTrue(emptyHistoryUserMsg.contains("Tidak ada riwayat pesan sebelumnya"))
+        assertTrue(emptyHistoryUserMsg.contains("mau tanya unit sudah dicek?"))
+    }
 }

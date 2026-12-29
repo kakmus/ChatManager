@@ -12,7 +12,9 @@ import com.example.data.AiApiClient
 import com.example.data.AllowedContactHelper
 import com.example.data.AppDatabase
 import com.example.data.AppPreferencesRepository
+import com.example.data.ContactMatchResult
 import com.example.data.CustomRulesManager
+import com.example.data.DraftEvaluationRepository
 import com.example.data.GitHubSourceRepository
 import com.example.data.ImportantChatRepository
 import com.example.data.PromptContextSelector
@@ -24,8 +26,13 @@ import com.example.data.ServiceTicketDecision
 import com.example.data.ServiceTicketRepository
 import com.example.model.AppSettings
 import com.example.model.ChatMessageOrigin
+import com.example.model.ContactReplyRule
+import com.example.model.CustomerStatus
+import com.example.model.DraftEvaluationSource
 import com.example.model.ImportantCategory
 import com.example.model.LogStatus
+import com.example.model.MessageKind
+import com.example.model.ReplyActionType
 import com.example.model.ReplyMode
 import com.example.service.AiEndpointConfig
 import com.example.service.AutoReplyForegroundService
@@ -76,6 +83,7 @@ class AppContainer(context: Context) {
         dao = database.importantChatDao(),
         messageDao = database.importantChatMessageDao()
     )
+    val draftEvaluationRepository = DraftEvaluationRepository(database.draftEvaluationLogDao())
     val gitHubSourceRepository = GitHubSourceRepository(appContext)
     val replyTemplateRepository = ReplyTemplateRepository(appContext)
     val aiApiClient = AiApiClient()
@@ -191,7 +199,8 @@ class AppContainer(context: Context) {
         packageName: String,
         incomingMessage: String,
         style: ManualReplyStyle = ManualReplyStyle.RAMAH,
-        adminIntent: String = ""
+        adminIntent: String = "",
+        phoneNumber: String? = null
     ): GeneratedManualDraftResult {
         val cleanIncoming = incomingMessage.trim()
         val recentSentLogs = replyLogRepository.getRecentSentForSender(
@@ -203,10 +212,17 @@ class AppContainer(context: Context) {
             incomingMessage = cleanIncoming,
             recentSentLogs = recentSentLogs
         )
+        val effectivePhone = phoneNumber ?: replyActionStore.getPhoneNumber(packageName, senderName)
+        val matchedCustomerStatus = (AllowedContactHelper.matchIncoming(
+            senderName = senderName,
+            phoneNumber = effectivePhone,
+            contacts = settings.allowedContacts
+        ) as? ContactMatchResult.Single)?.contact?.customerStatus
         val finalPrompt = ManualReplyHelper.composeManualDraftPrompt(
             baseComposedPrompt = basePrompt,
             style = style,
-            adminIntent = adminIntent
+            adminIntent = adminIntent,
+            customerStatus = matchedCustomerStatus
         )
         val primaryEndpoint = AiEndpointConfig(
             apiKey = settings.apiKey,
@@ -268,6 +284,139 @@ class AppContainer(context: Context) {
     }
 
     /**
+     * Menyimpan draf AI otomatis ke ruang chat sekaligus mencatat entri penilaian draf.
+     * Jika draf admin sudah diedit, draf tidak ditimpa dan entri penilaian sementara dihapus.
+     */
+    suspend fun saveAutoDraftWithEvaluation(
+        chatId: Long,
+        senderKey: String,
+        senderName: String,
+        customerMessage: String,
+        draftText: String,
+        draftMeta: String,
+        providerName: String,
+        modelId: String,
+        latencyMs: Long,
+        usedBackup: Boolean
+    ): Boolean {
+        val cleanDraft = draftText.trim()
+        if (chatId <= 0L || cleanDraft.isEmpty()) return false
+        val evalLogId = draftEvaluationRepository.recordGeneratedDraft(
+            chatId = chatId,
+            senderKey = senderKey,
+            senderName = senderName,
+            customerMessage = customerMessage,
+            originalDraft = cleanDraft,
+            modelName = modelId,
+            providerName = providerName,
+            source = DraftEvaluationSource.AUTO
+        )
+        val saved = importantChatRepository.saveAutoDraftIfAllowed(
+            chatId = chatId,
+            draftText = cleanDraft,
+            draftMeta = draftMeta,
+            provider = providerName,
+            modelId = modelId,
+            latencyMs = latencyMs,
+            usedBackup = usedBackup,
+            draftLogId = evalLogId
+        )
+        if (!saved && evalLogId > 0L) {
+            draftEvaluationRepository.deleteById(evalLogId)
+        }
+        return saved
+    }
+
+    private suspend fun routeTaskToImportantChatAndOptionalDraft(
+        task: QueuedReplyTask<Notification.Action>,
+        settings: AppSettings,
+        handoffKey: String,
+        category: ImportantCategory,
+        summary: String,
+        skipReason: String,
+        diagTag: String,
+        generateDraft: Boolean
+    ) {
+        val upsert = importantChatRepository.recordOrMerge(
+            senderKey = handoffKey,
+            senderName = task.senderName,
+            packageName = task.packageName,
+            appLabel = task.appLabel,
+            category = category,
+            summary = summary,
+            incomingMessage = task.mergedMessage,
+            botReply = ""
+        )
+        mirrorImportantIncomingAndBackfill(
+            senderKey = handoffKey,
+            packageName = task.packageName,
+            senderName = task.senderName,
+            incomingText = task.mergedMessage,
+            wasMerged = upsert.wasMerged,
+            sourceTimestampMs = task.latestTimestamp
+        )
+        filterEngine.recordIncomingProcessed(
+            task.packageName,
+            task.senderName,
+            task.latestMessage,
+            task.latestTimestamp
+        )
+        finalizeTaskLog(
+            task = task,
+            status = LogStatus.SKIPPED,
+            providerName = settings.replyMode.label,
+            modelId = settings.replyMode.name.lowercase(),
+            reason = skipReason
+        )
+        OwnerAlertNotifier.notifyManualIncoming(
+            context = appContext,
+            senderKey = handoffKey,
+            senderName = task.senderName,
+            incomingMessage = task.mergedMessage,
+            category = upsert.mergedCategory,
+            chatId = upsert.id,
+            messageCount = upsert.messageCount
+        )
+        diagnosticsTracker.record(
+            DiagnosticStage.FILTER_SKIP,
+            "[$diagTag] $skipReason",
+            packageName = task.packageName,
+            sender = task.senderName
+        )
+
+        if (generateDraft && settings.isConfigured) {
+            val currentChat = importantChatRepository.getById(upsert.id)
+            if (currentChat?.draftIsAdminEdited == true) return
+            val effectivePhone = task.phoneNumber
+                ?: replyActionStore.getPhoneNumber(task.packageName, task.senderName)
+            val customerMsg = upsert.combinedMessage.ifBlank { task.mergedMessage }
+            val draftResult = generateManualReplyDraft(
+                settings = settings,
+                senderName = task.senderName,
+                packageName = task.packageName,
+                incomingMessage = customerMsg,
+                style = ManualReplyStyle.RAMAH,
+                adminIntent = "",
+                phoneNumber = effectivePhone
+            )
+            if (draftResult.outcome is ManualDraftOutcome.Success && draftResult.cleanedDraft.isNotBlank()) {
+                saveAutoDraftWithEvaluation(
+                    chatId = upsert.id,
+                    senderKey = handoffKey,
+                    senderName = task.senderName,
+                    customerMessage = customerMsg,
+                    draftText = draftResult.cleanedDraft,
+                    draftMeta = draftResult.meta,
+                    providerName = draftResult.providerName,
+                    modelId = draftResult.modelId,
+                    latencyMs = draftResult.latencyMs,
+                    usedBackup = draftResult.usedBackup
+                )
+            }
+        }
+    }
+
+    /**
      * Application-scoped scheduler so pending per-sender delay timers survive
      * NotificationListenerService rebinds and stay independent from FGS lifecycle.
      */
@@ -325,9 +474,110 @@ class AppContainer(context: Context) {
             return
         }
 
+        val detectedKinds = IncomingMessageClassifier.classifyMessageKinds(
+            message = task.mergedMessage,
+            ownerHandoffPhrases = settings.ownerHandoffPhrases
+        )
+        val effectiveModeAction = IncomingMessageClassifier.resolveEffectiveAction(
+            mode = settings.replyMode,
+            customProfile = settings.activeCustomReplyProfile,
+            kinds = detectedKinds
+        )
         val handoffKey = OwnerHandoffManager.buildSenderKey(task.packageName, task.senderName)
+        if (effectiveModeAction != ReplyActionType.AUTO) {
+            val modeLabel = settings.activeModeDisplayLabel
+            val kindsSummary = detectedKinds.joinToString(", ") { it.label }
+            routeTaskToImportantChatAndOptionalDraft(
+                task = task,
+                settings = settings,
+                handoffKey = handoffKey,
+                category = when {
+                    MessageKind.KOMPLAIN_GARANSI_NEGO in detectedKinds -> ImportantCategory.KOMPLAIN
+                    MessageKind.STATUS_SERVIS in detectedKinds -> ImportantCategory.CEK_STATUS
+                    MessageKind.HARGA in detectedKinds -> ImportantCategory.CEK_HARGA
+                    else -> ImportantCategory.LAINNYA
+                },
+                summary = "$modeLabel ($kindsSummary) — dialihkan ke ${effectiveModeAction.label.lowercase()}",
+                skipReason = "$modeLabel: pesan ($kindsSummary) diarahkan ke ${effectiveModeAction.label} tanpa kirim otomatis.",
+                diagTag = if (effectiveModeAction == ReplyActionType.MANUAL) "MODE_RULE_MANUAL" else "MODE_RULE_DRAFT",
+                generateDraft = effectiveModeAction == ReplyActionType.DRAFT
+            )
+            return
+        }
+        val effectivePhone = task.phoneNumber
+            ?: replyActionStore.getPhoneNumber(task.packageName, task.senderName)
+        val dispatchContactMatch = AllowedContactHelper.matchIncoming(
+            senderName = task.senderName,
+            phoneNumber = effectivePhone,
+            contacts = settings.allowedContacts
+        )
+        when {
+            dispatchContactMatch is ContactMatchResult.Ambiguous -> {
+                finalizeTaskLog(
+                    task = task,
+                    status = LogStatus.SKIPPED,
+                    reason = "Dibatalkan: nama cocok ke ${dispatchContactMatch.contacts.size} Kontak BalasAI (CONTACT_AMBIGUOUS)."
+                )
+                diagnosticsTracker.record(
+                    DiagnosticStage.FILTER_SKIP,
+                    "[CONTACT_AMBIGUOUS] Dibatalkan saat kirim: nama cocok ke lebih dari satu kontak",
+                    packageName = task.packageName,
+                    sender = task.senderName
+                )
+                return
+            }
+
+            dispatchContactMatch is ContactMatchResult.Single &&
+                dispatchContactMatch.contact.replyRule == ContactReplyRule.NEVER_REPLY -> {
+                finalizeTaskLog(
+                    task = task,
+                    status = LogStatus.SKIPPED,
+                    reason = "Dibatalkan: kontak disetel Jangan balas (CONTACT_NEVER_REPLY)."
+                )
+                diagnosticsTracker.record(
+                    DiagnosticStage.FILTER_SKIP,
+                    "[CONTACT_NEVER_REPLY] Dibatalkan saat kirim: aturan kontak Jangan balas",
+                    packageName = task.packageName,
+                    sender = task.senderName
+                )
+                return
+            }
+
+            dispatchContactMatch is ContactMatchResult.Single &&
+                dispatchContactMatch.contact.replyRule == ContactReplyRule.ALWAYS_DRAFT -> {
+                finalizeTaskLog(
+                    task = task,
+                    status = LogStatus.SKIPPED,
+                    reason = "Dibatalkan: kontak disetel Selalu draf (CONTACT_ALWAYS_DRAFT)."
+                )
+                diagnosticsTracker.record(
+                    DiagnosticStage.FILTER_SKIP,
+                    "[CONTACT_ALWAYS_DRAFT] Dibatalkan saat kirim: aturan kontak Selalu draf",
+                    packageName = task.packageName,
+                    sender = task.senderName
+                )
+                return
+            }
+
+            dispatchContactMatch is ContactMatchResult.Single &&
+                dispatchContactMatch.contact.customerStatus == CustomerStatus.SELESAI_GARANSI &&
+                IncomingMessageClassifier.isComplaintOrWarranty(task.mergedMessage) -> {
+                finalizeTaskLog(
+                    task = task,
+                    status = LogStatus.SKIPPED,
+                    reason = "Dibatalkan: status Selesai/Garansi dan pesan terkait komplain/garansi (CUSTOMER_WARRANTY_NO_AUTO)."
+                )
+                diagnosticsTracker.record(
+                    DiagnosticStage.FILTER_SKIP,
+                    "[CUSTOMER_WARRANTY_NO_AUTO] Dibatalkan saat kirim: komplain/garansi untuk Selesai/Garansi",
+                    packageName = task.packageName,
+                    sender = task.senderName
+                )
+                return
+            }
+        }
         if (settings.onlyAllowedEnabled &&
-            !AllowedContactHelper.isAllowed(task.senderName, settings.allowedContacts)
+            !AllowedContactHelper.isAllowed(task.senderName, settings.allowedContacts, effectivePhone)
         ) {
             finalizeTaskLog(
                 task = task,
@@ -445,7 +695,7 @@ class AppContainer(context: Context) {
                 OwnerAlertNotifier.notifySendFailed(
                     context = appContext,
                     senderKey = handoffKey,
-                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts, effectivePhone),
                     rawSenderName = task.senderName,
                     packageName = task.packageName,
                     replyText = safeText,
@@ -583,7 +833,7 @@ class AppContainer(context: Context) {
                 OwnerAlertNotifier.notifySendFailed(
                     context = appContext,
                     senderKey = handoffKey,
-                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts, effectivePhone),
                     rawSenderName = task.senderName,
                     packageName = task.packageName,
                     replyText = safeText,
@@ -674,7 +924,7 @@ class AppContainer(context: Context) {
                 OwnerAlertNotifier.notifySendFailed(
                     context = appContext,
                     senderKey = handoffKey,
-                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts, effectivePhone),
                     rawSenderName = task.senderName,
                     packageName = task.packageName,
                     replyText = safeText,
@@ -717,7 +967,7 @@ class AppContainer(context: Context) {
                 OwnerAlertNotifier.notifySendFailed(
                     context = appContext,
                     senderKey = handoffKey,
-                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts),
+                    displayName = AllowedContactHelper.displayNameFor(task.senderName, settings.allowedContacts, effectivePhone),
                     rawSenderName = task.senderName,
                     packageName = task.packageName,
                     replyText = safeText,
@@ -757,13 +1007,59 @@ class AppContainer(context: Context) {
             recentSentLogs
         }
 
-        val composedPrompt = buildComposedPrompt(
+        val hasStoreData = CustomRulesManager.hasActiveStoreData(settings, gitHubSourceRepository.loadManifest())
+        val hasVerifiedTicketData = ticketDecision is ServiceTicketDecision.Found ||
+            ticketDecision is ServiceTicketDecision.FoundMultiple
+
+        // Pengaman data toko & tiket untuk mode Full Otomatis / Semi / Custom
+        if (MessageKind.HARGA in detectedKinds && !hasStoreData) {
+            routeTaskToImportantChatAndOptionalDraft(
+                task = task,
+                settings = settings,
+                handoffKey = handoffKey,
+                category = ImportantCategory.CEK_HARGA,
+                summary = "Pertanyaan harga tanpa data toko — dijadikan draf",
+                skipReason = "${settings.activeModeDisplayLabel}: data harga toko belum tersedia, dialihkan ke draf Chat Penting.",
+                diagTag = "GUARD_NO_PRICE_DATA",
+                generateDraft = true
+            )
+            return
+        }
+        if (MessageKind.STATUS_SERVIS in detectedKinds &&
+            !hasVerifiedTicketData &&
+            ticketDecision !is ServiceTicketDecision.AskCodeFixed
+        ) {
+            routeTaskToImportantChatAndOptionalDraft(
+                task = task,
+                settings = settings,
+                handoffKey = handoffKey,
+                category = ImportantCategory.CEK_STATUS,
+                summary = "Cek status servis tanpa data tiket cocok — dijadikan draf",
+                skipReason = "${settings.activeModeDisplayLabel}: data tiket servis tidak ditemukan, dialihkan ke draf Chat Penting.",
+                diagTag = "GUARD_NO_TICKET_DATA",
+                generateDraft = true
+            )
+            return
+        }
+
+        val baseComposedPrompt = buildComposedPrompt(
             settings = settings,
             incomingMessage = effectiveMessage,
             recentSentLogs = historyForPrompt,
             serviceTicketContext = ticketPromptSection,
             mediaContext = mediaPromptSection
         )
+        val guardSection = IncomingMessageClassifier.buildReplyModeGuardPromptSection(
+            replyMode = settings.replyMode,
+            detectedKinds = detectedKinds,
+            hasStoreData = hasStoreData,
+            hasVerifiedTicketData = hasVerifiedTicketData
+        )
+        val composedPrompt = if (guardSection.isBlank()) {
+            baseComposedPrompt
+        } else {
+            "$baseComposedPrompt\n\n$guardSection"
+        }
         val primaryEndpoint = AiEndpointConfig(
             apiKey = settings.apiKey,
             provider = settings.detectedProvider,
@@ -786,10 +1082,32 @@ class AppContainer(context: Context) {
             backup = backupEndpoint,
             isAutoReplyEnabled = {
                 val latest = preferencesRepository.settings.value
+                val latestMatch = AllowedContactHelper.matchIncoming(
+                    senderName = task.senderName,
+                    phoneNumber = effectivePhone,
+                    contacts = latest.allowedContacts
+                )
+                val blockedByContactRule = latestMatch is ContactMatchResult.Ambiguous ||
+                    (latestMatch is ContactMatchResult.Single && (
+                        latestMatch.contact.replyRule != ContactReplyRule.FOLLOW_MODE ||
+                            (latestMatch.contact.customerStatus == CustomerStatus.SELESAI_GARANSI &&
+                                IncomingMessageClassifier.isComplaintOrWarranty(task.mergedMessage))
+                        ))
+                val latestKinds = IncomingMessageClassifier.classifyMessageKinds(
+                    message = task.mergedMessage,
+                    ownerHandoffPhrases = latest.ownerHandoffPhrases
+                )
+                val latestAction = IncomingMessageClassifier.resolveEffectiveAction(
+                    mode = latest.replyMode,
+                    customProfile = latest.activeCustomReplyProfile,
+                    kinds = latestKinds
+                )
                 latest.isEnabled &&
                     latest.replyMode != ReplyMode.MANUAL &&
+                    latestAction == ReplyActionType.AUTO &&
+                    !blockedByContactRule &&
                     (!latest.onlyAllowedEnabled ||
-                        AllowedContactHelper.isAllowed(task.senderName, latest.allowedContacts))
+                        AllowedContactHelper.isAllowed(task.senderName, latest.allowedContacts, effectivePhone))
             },
             invokeAi = { endpoint ->
                 aiApiClient.generateReply(
@@ -847,6 +1165,78 @@ class AppContainer(context: Context) {
                 if (missingUrls.isNotEmpty()) {
                     val linksBlock = missingUrls.joinToString("\n")
                     safeReplyText = "$safeReplyText\n\nCek status servis:\n$linksBlock"
+                }
+
+                // Pengaman AI ragu / menandai [ADMIN|...] / komplain / garansi / nego: JANGAN kirim otomatis, simpan sebagai draf
+                val aiUncertaintyDetected = parsed.detection != null ||
+                    IncomingMessageClassifier.isUnsureAiReply(safeReplyText)
+                if (aiUncertaintyDetected) {
+                    val guardedCategory = when {
+                        parsed.detection != null -> parsed.detection.category
+                        MessageKind.KOMPLAIN_GARANSI_NEGO in detectedKinds -> ImportantCategory.KOMPLAIN
+                        MessageKind.HARGA in detectedKinds -> ImportantCategory.CEK_HARGA
+                        MessageKind.STATUS_SERVIS in detectedKinds -> ImportantCategory.CEK_STATUS
+                        else -> ImportantCategory.LAINNYA
+                    }
+                    val guardedSummary = parsed.detection?.summary?.takeIf { it.isNotBlank() }
+                        ?: "AI ragu atau data kurang — disimpan sebagai draf untuk ditinjau admin"
+                    val upsert = importantChatRepository.recordOrMerge(
+                        senderKey = handoffKey,
+                        senderName = task.senderName,
+                        packageName = task.packageName,
+                        appLabel = task.appLabel,
+                        category = guardedCategory,
+                        summary = guardedSummary,
+                        incomingMessage = task.mergedMessage,
+                        botReply = ""
+                    )
+                    mirrorImportantIncomingAndBackfill(
+                        senderKey = handoffKey,
+                        packageName = task.packageName,
+                        senderName = task.senderName,
+                        incomingText = task.mergedMessage,
+                        wasMerged = upsert.wasMerged,
+                        sourceTimestampMs = task.latestTimestamp
+                    )
+                    if (safeReplyText.isNotBlank()) {
+                        saveAutoDraftWithEvaluation(
+                            chatId = upsert.id,
+                            senderKey = handoffKey,
+                            senderName = task.senderName,
+                            customerMessage = task.mergedMessage,
+                            draftText = safeReplyText,
+                            draftMeta = "${aiReply.provider.shortName} · ${aiReply.modelId} · ${aiReply.latencyMs} ms",
+                            providerName = aiReply.provider.shortName,
+                            modelId = aiReply.modelId,
+                            latencyMs = aiReply.latencyMs,
+                            usedBackup = outcome.usedBackup
+                        )
+                    }
+                    OwnerAlertNotifier.notifyManualIncoming(
+                        context = appContext,
+                        senderKey = handoffKey,
+                        senderName = task.senderName,
+                        incomingMessage = task.mergedMessage,
+                        category = upsert.mergedCategory,
+                        chatId = upsert.id,
+                        messageCount = upsert.messageCount
+                    )
+                    finalizeTaskLog(
+                        task = task,
+                        status = LogStatus.SKIPPED,
+                        replyMessage = "",
+                        providerName = aiReply.provider.shortName,
+                        modelId = aiReply.modelId,
+                        latencyMs = aiReply.latencyMs,
+                        reason = "${settings.activeModeDisplayLabel}: AI ragu/data kurang, dialihkan ke draf Chat Penting (tanpa kirim otomatis)."
+                    )
+                    diagnosticsTracker.record(
+                        DiagnosticStage.FILTER_SKIP,
+                        "[GUARD_UNSURE_DRAFT] Dialihkan ke draf Chat Penting (tidak dikirim otomatis)",
+                        packageName = task.packageName,
+                        sender = task.senderName
+                    )
+                    return
                 }
 
                 // Record both sent reply (echo shield) AND processed incoming text AFTER actual reply generation

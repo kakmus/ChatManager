@@ -7,15 +7,20 @@ import com.example.model.AiProvider
 import com.example.model.AllowedContact
 import com.example.model.AppSettings
 import com.example.model.ChatGreetingPref
+import com.example.model.CustomReplyDefaults
+import com.example.model.CustomReplyProfile
 import com.example.model.DraftGreeting
 import com.example.model.DraftSalutation
+import com.example.model.MessageKind
 import com.example.model.OwnerHandoffDefaults
 import com.example.model.PolishDraftDefaults
 import com.example.model.PromptPreset
 import com.example.model.PromptPresets
+import com.example.model.ReplyActionType
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
 import com.example.model.ServiceTicketDefaults
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,6 +127,14 @@ class AppPreferencesRepository(
                 .apply()
         }
 
+        val loadedProfiles = loadCustomReplyProfiles()
+        val storedActiveProfileId = prefs.getString(
+            KEY_ACTIVE_CUSTOM_REPLY_PROFILE_ID,
+            CustomReplyDefaults.DEFAULT_PROFILE_ID
+        ).orEmpty()
+        val resolvedActiveProfileId = loadedProfiles.firstOrNull { it.id == storedActiveProfileId }?.id
+            ?: loadedProfiles.first().id
+
         return AppSettings(
             isEnabled = prefs.getBoolean(KEY_ENABLED, false),
             apiKey = apiKey,
@@ -181,6 +194,9 @@ class AppPreferencesRepository(
             ) ?: ServiceTicketDefaults.DEFAULT_BASE_URL,
             replyMode = ReplyMode.fromString(prefs.getString(KEY_REPLY_MODE, ReplyMode.OTOMATIS.name)),
             autoDraftInManualMode = prefs.getBoolean(KEY_AUTO_DRAFT_IN_MANUAL_MODE, false),
+            customReplyProfiles = loadedProfiles,
+            activeCustomReplyProfileId = resolvedActiveProfileId,
+            fullAutoGuardInfoDismissed = prefs.getBoolean(KEY_FULL_AUTO_GUARD_INFO_DISMISSED, false),
             polishDefaultGreeting = DraftGreeting.fromId(
                 prefs.getString(KEY_POLISH_DEFAULT_GREETING, PolishDraftDefaults.DEFAULT_GREETING.id)
             ),
@@ -518,6 +534,137 @@ class AppPreferencesRepository(
         _settings.value = _settings.value.copy(autoDraftInManualMode = enabled)
     }
 
+    fun dismissFullAutoGuardInfo() {
+        prefs.edit().putBoolean(KEY_FULL_AUTO_GUARD_INFO_DISMISSED, true).apply()
+        _settings.value = _settings.value.copy(fullAutoGuardInfoDismissed = true)
+    }
+
+    fun selectCustomReplyProfile(profileId: String): Boolean {
+        val currentProfiles = _settings.value.customReplyProfiles
+        if (currentProfiles.none { it.id == profileId }) return false
+        prefs.edit().putString(KEY_ACTIVE_CUSTOM_REPLY_PROFILE_ID, profileId).apply()
+        _settings.value = _settings.value.copy(activeCustomReplyProfileId = profileId)
+        return true
+    }
+
+    fun createCustomReplyProfile(
+        name: String,
+        rules: Map<MessageKind, ReplyActionType> = CustomReplyDefaults.semiRules()
+    ): CustomReplyProfile? {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return null
+        val newProfile = CustomReplyProfile(
+            id = "custom_${java.util.UUID.randomUUID().toString().take(8)}",
+            name = cleanName.take(40),
+            rules = CustomReplyDefaults.normalizedRules(rules),
+            updatedAt = System.currentTimeMillis()
+        )
+        val updated = _settings.value.customReplyProfiles + newProfile
+        persistCustomReplyProfiles(updated, newProfile.id)
+        return newProfile
+    }
+
+    fun updateCustomReplyProfile(
+        profileId: String,
+        newName: String? = null,
+        rules: Map<MessageKind, ReplyActionType>? = null
+    ): Boolean {
+        val current = _settings.value.customReplyProfiles
+        val index = current.indexOfFirst { it.id == profileId }
+        if (index < 0) return false
+        val target = current[index]
+        val resolvedName = newName?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: target.name
+        val resolvedRules = rules?.let(CustomReplyDefaults::normalizedRules) ?: target.rules
+        val updatedList = current.toMutableList()
+        updatedList[index] = target.copy(
+            name = resolvedName,
+            rules = resolvedRules,
+            updatedAt = System.currentTimeMillis()
+        )
+        persistCustomReplyProfiles(updatedList, _settings.value.activeCustomReplyProfileId)
+        return true
+    }
+
+    fun deleteCustomReplyProfile(profileId: String): Boolean {
+        val current = _settings.value.customReplyProfiles
+        if (current.size <= 1) return false
+        val updated = current.filterNot { it.id == profileId }
+        if (updated.size == current.size) return false
+        val nextActiveId = if (_settings.value.activeCustomReplyProfileId == profileId) {
+            updated.first().id
+        } else {
+            _settings.value.activeCustomReplyProfileId
+        }
+        persistCustomReplyProfiles(updated, nextActiveId)
+        return true
+    }
+
+    private fun persistCustomReplyProfiles(
+        profiles: List<CustomReplyProfile>,
+        activeId: String
+    ) {
+        val safeProfiles = profiles.ifEmpty { listOf(CustomReplyDefaults.defaultProfile()) }
+        val safeActiveId = safeProfiles.firstOrNull { it.id == activeId }?.id ?: safeProfiles.first().id
+        val array = JSONArray()
+        safeProfiles.forEach { profile ->
+            val rulesObj = JSONObject()
+            MessageKind.entries.forEach { kind ->
+                rulesObj.put(kind.id, profile.actionFor(kind).id)
+            }
+            array.put(
+                JSONObject()
+                    .put("id", profile.id)
+                    .put("name", profile.name)
+                    .put("rules", rulesObj)
+                    .put("updatedAt", profile.updatedAt)
+            )
+        }
+        prefs.edit()
+            .putString(KEY_CUSTOM_REPLY_PROFILES, array.toString())
+            .putString(KEY_ACTIVE_CUSTOM_REPLY_PROFILE_ID, safeActiveId)
+            .apply()
+        _settings.value = _settings.value.copy(
+            customReplyProfiles = safeProfiles,
+            activeCustomReplyProfileId = safeActiveId
+        )
+    }
+
+    private fun loadCustomReplyProfiles(): List<CustomReplyProfile> {
+        val raw = prefs.getString(KEY_CUSTOM_REPLY_PROFILES, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return listOf(CustomReplyDefaults.defaultProfile())
+        val parsed = runCatching {
+            val array = JSONArray(raw)
+            val result = mutableListOf<CustomReplyProfile>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val name = obj.optString("name", "").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val rulesObj = obj.optJSONObject("rules")
+                val rulesMap = LinkedHashMap<MessageKind, ReplyActionType>()
+                val defaults = CustomReplyDefaults.semiRules()
+                MessageKind.entries.forEach { kind ->
+                    val rawAction = rulesObj?.optString(kind.id, "")
+                    rulesMap[kind] = if (rawAction.isNullOrBlank()) {
+                        defaults[kind] ?: ReplyActionType.DRAFT
+                    } else {
+                        ReplyActionType.fromId(rawAction)
+                    }
+                }
+                result.add(
+                    CustomReplyProfile(
+                        id = id,
+                        name = name,
+                        rules = rulesMap,
+                        updatedAt = obj.optLong("updatedAt", 0L)
+                    )
+                )
+            }
+            result
+        }.getOrNull().orEmpty()
+        return parsed.ifEmpty { listOf(CustomReplyDefaults.defaultProfile()) }
+    }
+
     fun setExcludedContacts(raw: String) {
         prefs.edit().putString(KEY_EXCLUDED_CONTACTS, raw.trim()).apply()
         _settings.value = _settings.value.copy(excludedContacts = raw.trim())
@@ -529,10 +676,21 @@ class AppPreferencesRepository(
     }
 
     fun setAllowedContacts(contacts: List<AllowedContact>) {
-        val cleaned = contacts
-            .map { AllowedContact(it.identifier.trim(), it.alias.trim()) }
-            .filter { it.identifier.isNotEmpty() }
-            .distinctBy { AllowedContactHelper.normalizeIdentifier(it.identifier) }
+        val seenIds = HashSet<String>()
+        val cleaned = mutableListOf<AllowedContact>()
+        for (raw in contacts) {
+            val cleanIdentifier = raw.identifier.trim().ifBlank {
+                raw.waNotificationName.trim().ifBlank { raw.waNumber.trim() }
+            }
+            if (cleanIdentifier.isEmpty() && raw.waNumber.isBlank() && raw.waNotificationName.isBlank()) {
+                continue
+            }
+            val cid = raw.id.trim()
+            if (cid.isNotEmpty() && !seenIds.add(cid)) {
+                continue
+            }
+            cleaned.add(raw.copy(identifier = cleanIdentifier, alias = raw.alias.trim()))
+        }
         prefs.edit().putString(KEY_ALLOWED_CONTACTS, AllowedContactHelper.toJson(cleaned)).apply()
         _settings.value = _settings.value.copy(allowedContacts = cleaned)
     }
@@ -564,7 +722,16 @@ class AppPreferencesRepository(
         }
         if (conflict) return false
         val updated = current.toMutableList()
-        updated[targetIndex] = AllowedContact(cleanNewId, newAlias.trim())
+        val existing = current[targetIndex]
+        val isPhone = AllowedContact.isPhoneLikeString(cleanNewId)
+        val hasNewSchema = existing.id.isNotBlank() || existing.waNumber.isNotBlank() || existing.waNotificationName.isNotBlank()
+        updated[targetIndex] = existing.copy(
+            identifier = cleanNewId,
+            alias = newAlias.trim(),
+            waNumber = if (hasNewSchema && isPhone) cleanNewId else existing.waNumber,
+            waNotificationName = if (hasNewSchema && !isPhone) cleanNewId else existing.waNotificationName,
+            updatedAt = if (hasNewSchema) System.currentTimeMillis() else existing.updatedAt
+        )
         setAllowedContacts(updated)
         return true
     }
@@ -576,6 +743,164 @@ class AppPreferencesRepository(
             AllowedContactHelper.normalizeIdentifier(it.identifier) == targetNorm
         }
         setAllowedContacts(updated)
+    }
+
+    /**
+     * Adds or updates a Kontak BalasAI entry in the unified contacts list.
+     * Allows duplicate WA notification names (handled safely at match time via Ambiguous)
+     * while rejecting duplicate non-blank WA phone numbers across different contacts.
+     */
+    fun saveContact(
+        contact: AllowedContact,
+        editingExistingKey: String? = null
+    ): Result<AllowedContact> = runCatching {
+        val cleanName = contact.alias.trim().ifBlank { contact.displayName }
+        val cleanPhone = contact.waNumber.trim()
+        val cleanWaName = contact.waNotificationName.trim()
+        require(cleanName.isNotEmpty()) { "Nama kontak wajib diisi." }
+        require(cleanPhone.isNotEmpty() || cleanWaName.isNotEmpty()) {
+            "Isi minimal salah satu: Nomor WA atau Nama di notifikasi WA."
+        }
+
+        val current = _settings.value.allowedContacts
+        val targetIndex = if (!editingExistingKey.isNullOrBlank()) {
+            current.indexOfFirst {
+                (it.id.isNotBlank() && it.id == editingExistingKey) ||
+                    it.effectiveKey == editingExistingKey ||
+                    AllowedContactHelper.normalizeIdentifier(it.identifier) ==
+                    AllowedContactHelper.normalizeIdentifier(editingExistingKey)
+            }
+        } else {
+            -1
+        }
+
+        val normPhone = AllowedContactHelper.normalizePhoneOnly(cleanPhone)
+        if (normPhone.isNotEmpty()) {
+            val phoneConflict = current.withIndex().any { (idx, item) ->
+                idx != targetIndex && AllowedContactHelper.normalizePhoneOnly(item.effectiveWaNumber) == normPhone
+            }
+            require(!phoneConflict) { "Nomor WA sudah terdaftar di kontak lain." }
+        }
+
+        val resolvedId = if (targetIndex >= 0) {
+            current[targetIndex].id.ifBlank { contact.id.ifBlank { AllowedContactHelper.generateContactId() } }
+        } else {
+            contact.id.ifBlank { AllowedContactHelper.generateContactId() }
+        }
+        val preservedTicketSignature = when {
+            contact.lastSyncedTicketSignature.isNotBlank() -> contact.lastSyncedTicketSignature
+            targetIndex >= 0 -> current[targetIndex].lastSyncedTicketSignature
+            else -> ""
+        }
+
+        val normalized = AllowedContactHelper.buildNormalizedContact(
+            name = cleanName,
+            waNumber = cleanPhone,
+            waNotificationName = cleanWaName,
+            salutation = contact.salutation,
+            label = contact.label,
+            notes = contact.notes,
+            replyRule = contact.replyRule,
+            customerStatus = contact.customerStatus,
+            lastSyncedTicketSignature = preservedTicketSignature,
+            inAllowlist = contact.inAllowlist,
+            existingId = resolvedId,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        val updated = current.toMutableList()
+        if (targetIndex >= 0) {
+            updated[targetIndex] = normalized
+        } else {
+            updated.add(normalized)
+        }
+        setAllowedContacts(updated)
+        normalized
+    }
+
+    /**
+     * Mengubah status pelanggan secara manual. Bila [currentTicketSignature] diberikan,
+     * signature tersebut disimpan agar sinkronisasi berikutnya tidak menimpa pilihan admin
+     * sampai status tiket berubah lagi.
+     */
+    fun updateContactCustomerStatus(
+        contactKey: String,
+        newStatus: com.example.model.CustomerStatus,
+        currentTicketSignature: String? = null
+    ): Boolean {
+        if (contactKey.isBlank()) return false
+        val current = _settings.value.allowedContacts
+        val targetIndex = current.indexOfFirst {
+            (it.id.isNotBlank() && it.id == contactKey) ||
+                it.effectiveKey == contactKey ||
+                AllowedContactHelper.normalizeIdentifier(it.identifier) ==
+                AllowedContactHelper.normalizeIdentifier(contactKey)
+        }
+        if (targetIndex < 0) return false
+        val existing = current[targetIndex]
+        val nextSignature = currentTicketSignature ?: existing.lastSyncedTicketSignature
+        if (existing.customerStatus == newStatus && existing.lastSyncedTicketSignature == nextSignature) {
+            return true
+        }
+        val updated = current.toMutableList()
+        updated[targetIndex] = existing.copy(
+            customerStatus = newStatus,
+            lastSyncedTicketSignature = nextSignature,
+            updatedAt = System.currentTimeMillis()
+        )
+        setAllowedContacts(updated)
+        return true
+    }
+
+    /**
+     * Menerapkan hasil pencocokan tiket ke Kontak BalasAI secara otomatis.
+     * Hanya memperbarui kontak bila signature status tiket berbeda dari terakhir kali disinkronkan
+     * sehingga pilihan manual admin tidak ditimpa sampai status tiket berubah lagi.
+     */
+    fun applyTicketStatusSync(matchesByContactKey: Map<String, ContactTicketStatusMatch>): Int {
+        if (matchesByContactKey.isEmpty()) return 0
+        val current = _settings.value.allowedContacts
+        var changedCount = 0
+        val updated = current.map { contact ->
+            val match = matchesByContactKey[contact.effectiveKey] ?: return@map contact
+            if (contact.lastSyncedTicketSignature == match.signature) {
+                return@map contact
+            }
+            changedCount++
+            contact.copy(
+                customerStatus = match.derivedStatus,
+                lastSyncedTicketSignature = match.signature,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        if (changedCount > 0) {
+            setAllowedContacts(updated)
+        }
+        return changedCount
+    }
+
+    fun removeContactByKey(contactKey: String) {
+        if (contactKey.isBlank()) return
+        val updated = _settings.value.allowedContacts.filterNot {
+            (it.id.isNotBlank() && it.id == contactKey) ||
+                it.effectiveKey == contactKey ||
+                AllowedContactHelper.normalizeIdentifier(it.identifier) ==
+                AllowedContactHelper.normalizeIdentifier(contactKey)
+        }
+        setAllowedContacts(updated)
+    }
+
+    fun exportContactsBackupJson(): String =
+        AllowedContactHelper.exportBackupJson(_settings.value.allowedContacts)
+
+    fun importContactsBackupJson(rawJson: String): Result<Pair<ContactMergeResult, Int>> = runCatching {
+        val parsed = AllowedContactHelper.parseBackupJson(rawJson).getOrThrow()
+        val merged = AllowedContactHelper.mergeImportedContacts(
+            existing = _settings.value.allowedContacts,
+            imported = parsed.contacts
+        )
+        setAllowedContacts(merged.merged)
+        merged to parsed.skippedCount
     }
 
     fun setRecordIncomingEnabled(enabled: Boolean) {
@@ -778,6 +1103,9 @@ class AppPreferencesRepository(
         private const val KEY_SERVICE_TICKET_BASE_URL = "service_ticket_base_url"
         private const val KEY_REPLY_MODE = "reply_mode"
         private const val KEY_AUTO_DRAFT_IN_MANUAL_MODE = "auto_draft_in_manual_mode"
+        private const val KEY_CUSTOM_REPLY_PROFILES = "custom_reply_profiles_json"
+        private const val KEY_ACTIVE_CUSTOM_REPLY_PROFILE_ID = "active_custom_reply_profile_id"
+        private const val KEY_FULL_AUTO_GUARD_INFO_DISMISSED = "full_auto_guard_info_dismissed"
         private const val KEY_POLISH_DEFAULT_GREETING = "polish_default_greeting"
         private const val KEY_POLISH_DEFAULT_SALUTATION = "polish_default_salutation"
         private const val KEY_POLISH_AI_RULE = "polish_ai_rule"

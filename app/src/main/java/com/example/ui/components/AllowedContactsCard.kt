@@ -11,8 +11,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -43,7 +49,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AllowedContactHelper
 import com.example.model.AllowedContact
+import com.example.model.ContactReplyRule
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AllowedContactsSection(
     onlyAllowedEnabled: Boolean,
@@ -52,46 +60,55 @@ fun AllowedContactsSection(
     onAddContact: (identifier: String, alias: String) -> Boolean,
     onUpdateContact: (oldIdentifier: String, newIdentifier: String, newAlias: String) -> Boolean,
     onRemoveContact: (identifier: String) -> Unit,
+    onSaveContact: (contact: AllowedContact, editingKey: String?) -> Result<AllowedContact> = { contact, editingKey ->
+        val ok = if (editingKey.isNullOrBlank()) {
+            onAddContact(contact.identifier, contact.alias)
+        } else {
+            onUpdateContact(editingKey, contact.identifier, contact.alias)
+        }
+        if (ok) Result.success(contact) else Result.failure(IllegalArgumentException("Gagal menyimpan kontak."))
+    },
+    onRemoveContactByKey: (String) -> Unit = { key -> onRemoveContact(key) },
+    onExportContactsBackup: () -> Unit = {},
+    onImportContactsBackup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingContact by remember { mutableStateOf<AllowedContact?>(null) }
     var pendingDelete by remember { mutableStateOf<AllowedContact?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredContacts = remember(allowedContacts, searchQuery) {
+        AllowedContactHelper.searchContacts(allowedContacts, searchQuery)
+    }
 
     if (showAddDialog) {
-        AllowedContactDialog(
-            title = stringResource(R.string.allowed_add_title),
-            initialIdentifier = "",
-            initialAlias = "",
-            existingContacts = allowedContacts,
-            editingIdentifier = null,
+        BalasAiContactDialog(
+            title = stringResource(R.string.contacts_dialog_add_title),
+            defaultInAllowlist = true,
             onDismiss = { showAddDialog = false },
-            onConfirm = { id, alias ->
-                if (onAddContact(id, alias)) {
+            onSave = { contact, editingKey ->
+                val result = onSaveContact(contact, editingKey)
+                if (result.isSuccess) {
                     showAddDialog = false
-                    true
-                } else {
-                    false
                 }
+                result
             }
         )
     }
 
     editingContact?.let { target ->
-        AllowedContactDialog(
-            title = stringResource(R.string.allowed_edit_title),
-            initialIdentifier = target.identifier,
-            initialAlias = target.alias,
-            existingContacts = allowedContacts,
-            editingIdentifier = target.identifier,
+        BalasAiContactDialog(
+            title = stringResource(R.string.contacts_dialog_edit_title),
+            initialContact = target,
+            defaultInAllowlist = target.inAllowlist,
             onDismiss = { editingContact = null },
-            onConfirm = { id, alias ->
-                if (onUpdateContact(target.identifier, id, alias)) {
+            onSave = { contact, editingKey ->
+                val result = onSaveContact(contact, editingKey)
+                if (result.isSuccess) {
                     editingContact = null
-                    true
-                } else {
-                    false
                 }
+                result
             }
         )
     }
@@ -101,7 +118,7 @@ fun AllowedContactsSection(
             contact = target,
             onDismiss = { pendingDelete = null },
             onConfirm = {
-                onRemoveContact(target.identifier)
+                onRemoveContactByKey(target.effectiveKey)
                 pendingDelete = null
             }
         )
@@ -111,6 +128,19 @@ fun AllowedContactsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.contacts_section_title),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(R.string.contacts_section_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -135,7 +165,7 @@ fun AllowedContactsSection(
             )
         }
 
-        if (onlyAllowedEnabled && allowedContacts.isEmpty()) {
+        if (onlyAllowedEnabled && allowedContacts.none { it.inAllowlist }) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -164,16 +194,11 @@ fun AllowedContactsSection(
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = stringResource(R.string.allowed_count_format, allowedContacts.size),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             OutlinedButton(
                 onClick = { showAddDialog = true },
                 shape = RoundedCornerShape(12.dp),
@@ -189,71 +214,180 @@ fun AllowedContactsSection(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.allowed_add_btn))
             }
+            OutlinedButton(
+                onClick = onExportContactsBackup,
+                enabled = allowedContacts.isNotEmpty(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("export_contacts_backup_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FileUpload,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.contacts_export_btn))
+            }
+            OutlinedButton(
+                onClick = onImportContactsBackup,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("import_contacts_backup_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FileDownload,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.contacts_import_btn))
+            }
         }
 
+        Text(
+            text = stringResource(R.string.allowed_count_format, allowedContacts.size),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
         if (allowedContacts.isNotEmpty()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(stringResource(R.string.contacts_search_hint)) },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Filled.Search, contentDescription = null)
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.cd_clear_search)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    allowedContacts.forEachIndexed { index, contact ->
-                        val hasAlias = contact.alias.isNotBlank()
-                        val displayTitle = if (hasAlias) contact.alias.trim() else contact.identifier
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
-                                .testTag("allowed_contact_row_$index"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = displayTitle,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (hasAlias) {
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("contacts_search_input")
+            )
+
+            if (filteredContacts.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.contacts_empty_filtered),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        filteredContacts.forEachIndexed { index, contact ->
+                            val displayTitle = contact.displayName
+                            val secondaryParts = buildList {
+                                if (contact.effectiveWaNumber.isNotBlank()) add(contact.effectiveWaNumber)
+                                if (contact.effectiveWaNotificationName.isNotBlank() &&
+                                    contact.effectiveWaNotificationName != displayTitle
+                                ) {
+                                    add("WA: ${contact.effectiveWaNotificationName}")
+                                }
+                                if (contact.salutation != null) add(contact.salutation.label)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                    .testTag("allowed_contact_row_$index"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
-                                        text = contact.identifier,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (secondaryParts.isNotEmpty()) {
+                                        Text(
+                                            text = secondaryParts.joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        CustomerStatusBadge(status = contact.customerStatus)
+                                        if (contact.label.isNotBlank()) {
+                                            Text(
+                                                text = contact.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                            )
+                                        }
+                                        if (contact.replyRule != ContactReplyRule.FOLLOW_MODE) {
+                                            ContactReplyRuleBadge(rule = contact.replyRule)
+                                        }
+                                    }
+                                    if (contact.notes.isNotBlank()) {
+                                        Text(
+                                            text = contact.notes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { editingContact = contact },
+                                    modifier = Modifier.testTag("edit_allowed_contact_$index")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = stringResource(R.string.allowed_cd_edit),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { pendingDelete = contact },
+                                    modifier = Modifier.testTag("delete_allowed_contact_$index")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = stringResource(R.string.allowed_cd_delete),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(19.dp)
+                                    )
                                 }
                             }
-                            IconButton(
-                                onClick = { editingContact = contact },
-                                modifier = Modifier.testTag("edit_allowed_contact_$index")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = stringResource(R.string.allowed_cd_edit),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp)
+                            if (index < filteredContacts.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                 )
                             }
-                            IconButton(
-                                onClick = { pendingDelete = contact },
-                                modifier = Modifier.testTag("delete_allowed_contact_$index")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = stringResource(R.string.allowed_cd_delete),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                        if (index < allowedContacts.lastIndex) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                            )
                         }
                     }
                 }
@@ -268,7 +402,7 @@ fun AllowedContactDeleteConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val display = contact.alias.trim().ifEmpty { contact.identifier }
+    val display = contact.displayName
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.allowed_delete_confirm_title)) },

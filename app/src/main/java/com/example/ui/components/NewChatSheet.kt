@@ -1,10 +1,6 @@
 package com.example.ui.components
 
-import android.app.Activity
-import android.content.Intent
-import android.provider.ContactsContract
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -43,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,20 +57,37 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AllowedContact
+import com.example.model.DraftGreeting
+import com.example.model.DraftSalutation
 import com.example.model.ReplyTemplate
 import com.example.model.ReplyTemplateGroup
 import com.example.service.ManualReplyHelper
 import com.example.service.MessageFilterEngine
+import com.example.viewmodel.ManualReplyUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewChatBottomSheet(
     templates: List<ReplyTemplate>,
     groups: List<ReplyTemplateGroup> = emptyList(),
+    contacts: List<AllowedContact> = emptyList(),
+    isAiConfigured: Boolean = false,
+    polishState: ManualReplyUiState = ManualReplyUiState(),
+    onStartPolish: (String) -> Unit = {},
+    onSelectPolishGreeting: (DraftGreeting) -> Unit = {},
+    onSelectPolishSalutation: (DraftSalutation) -> Unit = {},
+    onApplyPolishDraft: () -> String? = { null },
+    onRetryPolishDraft: () -> Unit = {},
+    onCancelPolishDraft: () -> Unit = {},
+    onResetPolish: () -> Unit = {},
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean,
     onInfoMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    DisposableEffect(Unit) {
+        onDispose { onResetPolish() }
+    }
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -92,9 +107,10 @@ fun NewChatBottomSheet(
     var addToAllowlist by rememberSaveable { mutableStateOf(false) }
     var phoneError by remember { mutableStateOf<String?>(null) }
     var showTemplatePicker by remember { mutableStateOf(false) }
+    var showContactPicker by remember { mutableStateOf(false) }
     var pendingPlaceholders by remember { mutableStateOf<List<String>?>(null) }
 
-    val contactNoNumberMsg = stringResource(R.string.new_chat_contact_no_number)
+    val contactNoNumberMsg = stringResource(R.string.contacts_picker_missing_number_toast)
     val emptyPhoneMsg = stringResource(R.string.new_chat_phone_error_empty)
     val invalidPhoneMsg = stringResource(R.string.new_chat_phone_error_invalid)
     val openFailedMsg = stringResource(R.string.new_chat_open_failed)
@@ -103,36 +119,24 @@ fun NewChatBottomSheet(
         ManualReplyHelper.extractPhoneNumberForWhatsApp(phoneInput)
     }
 
-    val contactPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val dataUri = result.data?.data ?: return@rememberLauncherForActivityResult
-        val projection = arrayOf(
-            ContactsContract.CommonDataKinds.Phone.NUMBER,
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
-        )
-        val picked = runCatching {
-            context.contentResolver.query(dataUri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val numberIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                    val rawNumber = if (numberIdx >= 0) cursor.getString(numberIdx).orEmpty() else ""
-                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                    rawNumber.trim() to rawName.trim()
+    if (showContactPicker) {
+        BalasAiContactPickerDialog(
+            contacts = contacts,
+            onSelect = { selected ->
+                val phone = selected.effectiveWaNumber
+                if (phone.isBlank()) {
+                    pickedContactName = selected.displayName
+                    showContactPicker = false
+                    onInfoMessage(contactNoNumberMsg)
                 } else {
-                    null
+                    phoneInput = phone
+                    pickedContactName = selected.displayName
+                    phoneError = null
+                    showContactPicker = false
                 }
-            }
-        }.getOrNull()
-
-        if (picked == null || picked.first.isBlank()) {
-            onInfoMessage(contactNoNumberMsg)
-        } else {
-            phoneInput = picked.first
-            pickedContactName = picked.second
-            phoneError = null
-        }
+            },
+            onDismiss = { showContactPicker = false }
+        )
     }
 
     fun executeOpenWhatsApp(normalizedPhone: String) {
@@ -287,13 +291,7 @@ fun NewChatBottomSheet(
                         Spacer(Modifier.weight(1f))
                     }
                     OutlinedButton(
-                        onClick = {
-                            val pickIntent = Intent(
-                                Intent.ACTION_PICK,
-                                ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-                            )
-                            runCatching { contactPickerLauncher.launch(pickIntent) }
-                        },
+                        onClick = { showContactPicker = true },
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("new_chat_pick_contact_button"),
@@ -325,11 +323,12 @@ fun NewChatBottomSheet(
                         .testTag("new_chat_message_input")
                 )
 
-                if (activeTemplates.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activeTemplates.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { showTemplatePicker = true },
                             modifier = Modifier
@@ -346,6 +345,49 @@ fun NewChatBottomSheet(
                             Text(stringResource(R.string.new_chat_pick_template))
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = { onStartPolish(messageInput) },
+                        enabled = messageInput.isNotBlank() && isAiConfigured && !polishState.isGenerating,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("new_chat_polish_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = stringResource(R.string.polish_button_cd),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.polish_button_label))
+                    }
+                }
+
+                if (!isAiConfigured && messageInput.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.new_chat_polish_no_key_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("new_chat_polish_no_key_note")
+                    )
+                }
+
+                AnimatedVisibility(visible = polishState.isPolishPanelVisible) {
+                    PolishDraftPanel(
+                        replyState = polishState,
+                        onSelectGreeting = onSelectPolishGreeting,
+                        onSelectSalutation = onSelectPolishSalutation,
+                        onApplyDraft = {
+                            val polished = onApplyPolishDraft()
+                            if (!polished.isNullOrBlank()) {
+                                messageInput = polished
+                            }
+                        },
+                        onRetryDraft = onRetryPolishDraft,
+                        onCancelDraft = onCancelPolishDraft,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
             }
 

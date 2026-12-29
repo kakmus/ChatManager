@@ -67,7 +67,7 @@ import com.example.data.ReplyLogEntity
 import com.example.model.AllowedContact
 import com.example.model.LogStatus
 import com.example.service.PendingQueueItem
-import com.example.ui.components.AllowedContactDialog
+import com.example.ui.components.BalasAiContactDialog
 import com.example.ui.components.StatusPill
 import com.example.viewmodel.LogFilter
 import kotlinx.coroutines.delay
@@ -89,7 +89,13 @@ fun HistoryScreen(
     onClearAll: () -> Unit,
     allowedContacts: List<AllowedContact> = emptyList(),
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
+    onSaveContact: (contact: AllowedContact, editingKey: String?) -> Result<AllowedContact> = { contact, _ ->
+        val ok = onAddAllowedContact(contact.identifier, contact.alias)
+        if (ok) Result.success(contact) else Result.failure(IllegalArgumentException("Gagal menyimpan kontak."))
+    },
     onOpenAndPaste: (ReplyLogEntity) -> Unit = {},
+    draftEvaluationCount: Int = 0,
+    onOpenDraftLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -135,20 +141,20 @@ fun HistoryScreen(
     }
 
     pendingAddIdentifier?.let { identifier ->
-        AllowedContactDialog(
-            title = stringResource(R.string.allowed_add_title),
-            initialIdentifier = identifier,
-            initialAlias = "",
-            existingContacts = allowedContacts,
-            editingIdentifier = null,
+        val isPhoneTitle = AllowedContact.isPhoneLikeString(identifier)
+        BalasAiContactDialog(
+            title = stringResource(R.string.contacts_dialog_add_title),
+            initialName = if (isPhoneTitle) "" else identifier,
+            initialWaNumber = if (isPhoneTitle) identifier else "",
+            initialWaNotificationName = if (isPhoneTitle) "" else identifier,
+            defaultInAllowlist = true,
             onDismiss = { pendingAddIdentifier = null },
-            onConfirm = { id, alias ->
-                if (onAddAllowedContact(id, alias)) {
+            onSave = { draft, editingKey ->
+                val result = onSaveContact(draft, editingKey)
+                if (result.isSuccess) {
                     pendingAddIdentifier = null
-                    true
-                } else {
-                    false
                 }
+                result
             }
         )
     }
@@ -178,16 +184,30 @@ fun HistoryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (totalLogsCount > 0) {
-                IconButton(
-                    onClick = { showClearDialog = true },
-                    modifier = Modifier.testTag("clear_all_logs_button")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.TextButton(
+                    onClick = onOpenDraftLogs,
+                    modifier = Modifier.testTag("open_draft_log_from_history_btn")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteSweep,
-                        contentDescription = stringResource(R.string.action_clear_all),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Text(
+                        text = if (draftEvaluationCount > 0) {
+                            stringResource(R.string.draft_log_open_with_count, draftEvaluationCount)
+                        } else {
+                            stringResource(R.string.draft_log_open_btn)
+                        }
                     )
+                }
+                if (totalLogsCount > 0) {
+                    IconButton(
+                        onClick = { showClearDialog = true },
+                        modifier = Modifier.testTag("clear_all_logs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteSweep,
+                            contentDescription = stringResource(R.string.action_clear_all),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

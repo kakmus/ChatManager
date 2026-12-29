@@ -36,6 +36,16 @@ object ManualReplyHelper {
     private val NON_DIGITS_REGEX = Regex("""\D+""")
     private val PLACEHOLDER_REGEX = Regex("""\[[^\[\]\r\n]+\]""")
 
+    fun buildCustomerStatusPromptInstruction(status: com.example.model.CustomerStatus): String =
+        when (status) {
+            com.example.model.CustomerStatus.TANYA ->
+                "Status pelanggan: Tanya. Sebutkan harga HANYA dari data toko resmi yang tersedia (jangan mengarang harga). Ajak pelanggan datang ke toko untuk pengecekan atau servis."
+            com.example.model.CustomerStatus.SERVIS_AKTIF ->
+                "Status pelanggan: Servis Aktif. Sampaikan status servis HANYA dari data resmi tiket yang tersedia; jangan mengarang status, estimasi, atau hasil pengecekan."
+            com.example.model.CustomerStatus.SELESAI_GARANSI ->
+                "Status pelanggan: Selesai/Garansi. Komplain dan klaim garansi tidak boleh dibalas otomatis atau dijanjikan sepihak; buat draf sopan untuk ditinjau admin agar ditangani manual."
+        }
+
     /**
      * Menyusun prompt akhir untuk pembuatan draf balasan manual dengan tetap
      * memakai prompt dasar (aturan, skill, knowledge, riwayat) yang sudah ada.
@@ -43,7 +53,8 @@ object ManualReplyHelper {
     fun composeManualDraftPrompt(
         baseComposedPrompt: String,
         style: ManualReplyStyle,
-        adminIntent: String
+        adminIntent: String,
+        customerStatus: com.example.model.CustomerStatus? = null
     ): String {
         val cleanIntent = adminIntent.trim()
         val intentSection = if (cleanIntent.isNotEmpty()) {
@@ -57,13 +68,16 @@ object ManualReplyHelper {
             (Belum diisi admin. Buat balasan aman yang sopan tanpa menjanjikan hasil, harga, stok, atau status servis yang belum pasti.)
             """.trimIndent()
         }
+        val statusSection = customerStatus?.let { status ->
+            "\n\n[STATUS PELANGGAN]\n${buildCustomerStatusPromptInstruction(status)}"
+        }.orEmpty()
 
         val instructions = """
             [INSTRUKSI BALASAN MANUAL ADMIN — DRAF SAJA]
             Kamu sedang membantu admin menyusun DRAF balasan WhatsApp untuk ditinjau dan diedit sebelum dikirim manual.
             Gaya balasan wajib: ${style.label} — ${style.promptInstruction}
 
-            $intentSection
+            $intentSection$statusSection
 
             ATURAN WAJIB DRAF MANUAL:
             - "Maksud balasan" dari admin di atas adalah fakta resmi yang boleh dan harus disampaikan dengan jelas.
@@ -106,7 +120,9 @@ object ManualReplyHelper {
         greeting: com.example.model.DraftGreeting,
         salutation: com.example.model.DraftSalutation,
         customAlias: String?,
-        customerMessagesForGreetingCheck: List<String> = emptyList()
+        customerMessagesForGreetingCheck: List<String> = emptyList(),
+        isNewChatNoHistory: Boolean = false,
+        customerStatus: com.example.model.CustomerStatus? = null
     ): String {
         val baseRule = ruleTemplate.trim().ifBlank { com.example.model.PolishDraftDefaults.DEFAULT_RULE }
         val resolvedRule = if (greeting == com.example.model.DraftGreeting.NONE) {
@@ -140,6 +156,12 @@ object ManualReplyHelper {
                 append("- Nama khusus yang boleh digunakan (opsional): $cleanAlias.\n")
             } else {
                 append("- Tidak ada Nama khusus. Jangan menyebut nama pelanggan apa pun; cukup gunakan sapaan ${salutation.label}.\n")
+            }
+            if (customerStatus != null) {
+                append("- ${buildCustomerStatusPromptInstruction(customerStatus)}\n")
+            }
+            if (isNewChatNoHistory) {
+                append("- Ini chat baru tanpa riwayat percakapan sebelumnya. Jangan mengarang konteks, riwayat, harga, estimasi, atau nama pelanggan yang tidak ditulis admin.\n")
             }
             append("- Jangan pernah menambahkan tag [ADMIN|...].\n")
             append("- Keluarkan hanya 1 draf teks balasan siap edit tanpa tanda kutip pembuka/penutup.")

@@ -83,6 +83,7 @@ import com.example.service.DiagnosticEvent
 import com.example.service.PendingQueueItem
 import com.example.ui.components.BackgroundResilienceCard
 import com.example.ui.components.DiagnosticPanelCard
+import com.example.ui.components.FullAutoGuardInfoBanner
 import com.example.ui.components.SectionCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -113,6 +114,7 @@ fun StatusScreen(
     onDiagnosticsCopied: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSimulator: () -> Unit,
+    onDismissFullAutoGuardInfo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Tick every 500ms only when activeQueue is non-empty for smooth live countdown
@@ -150,22 +152,30 @@ fun StatusScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (settings.replyMode == ReplyMode.MANUAL) {
-                    StatusPill(
-                        text = "MODE MANUAL",
+                when {
+                    settings.replyMode == ReplyMode.MANUAL -> StatusPill(
+                        text = "MANUAL",
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         leadingIcon = Icons.Filled.WarningAmber,
-                        useMono = true
+                        useMono = true,
+                        modifier = Modifier.testTag("status_active_mode_pill")
                     )
-                } else if (settings.isConfigured) {
-                    val accent = providerAccentColor(settings.detectedProvider)
-                    StatusPill(
-                        text = settings.detectedProvider.shortName,
-                        containerColor = accent.copy(alpha = 0.14f),
-                        contentColor = accent,
+                    settings.replyMode == ReplyMode.CUSTOM -> StatusPill(
+                        text = settings.activeModeDisplayLabel,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         leadingIcon = Icons.Filled.AutoAwesome,
-                        useMono = true
+                        useMono = false,
+                        modifier = Modifier.testTag("status_active_mode_pill")
+                    )
+                    else -> StatusPill(
+                        text = settings.replyMode.label,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        leadingIcon = Icons.Filled.AutoAwesome,
+                        useMono = false,
+                        modifier = Modifier.testTag("status_active_mode_pill")
                     )
                 }
             }
@@ -181,7 +191,7 @@ fun StatusScreen(
             )
         }
 
-        // Manual Mode Active Banner
+        // Active Reply Mode Card / Banner
         if (settings.replyMode == ReplyMode.MANUAL) {
             item {
                 SectionCard(
@@ -223,6 +233,32 @@ fun StatusScreen(
                         }
                     }
                 }
+            }
+        } else {
+            item {
+                SectionCard(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.testTag("status_active_mode_card")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.reply_mode_status_active_label, settings.activeModeDisplayLabel),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = settings.replyMode.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        if (settings.replyMode == ReplyMode.OTOMATIS && !settings.fullAutoGuardInfoDismissed) {
+            item {
+                FullAutoGuardInfoBanner(onDismiss = onDismissFullAutoGuardInfo)
             }
         }
 

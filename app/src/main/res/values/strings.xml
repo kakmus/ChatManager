@@ -416,6 +416,7 @@
     <string name="new_chat_message_label">Pesan (opsional)</string>
     <string name="new_chat_message_hint">Tulis pesan pembuka atau pilih dari templat…</string>
     <string name="new_chat_pick_template">Pilih templat</string>
+    <string name="new_chat_polish_no_key_note">Atur API Key di Pengaturan untuk memakai Rapikan.</string>
     <string name="new_chat_template_picker_title">Pilih Templat Balasan</string>
     <string name="new_chat_app_label">Buka dengan</string>
     <string name="new_chat_no_whatsapp_warning">WhatsApp maupun WhatsApp Business tidak terdeteksi di perangkat ini.</string>
@@ -456,7 +457,10 @@
     <string name="chat_room_delete_title">Hapus Obrolan?</string>
     <string name="chat_room_delete_desc">Semua pesan tersimpan dari %1$s akan dihapus dari perangkat.</string>
 
-    <!-- Rapikan Draf AI -->
+    <!-- Rapikan & Tombol AI Terpadu -->
+    <string name="room_ai_suggest_label">Saran</string>
+    <string name="room_ai_suggest_cd">Minta saran draf balasan AI</string>
+    <string name="room_ai_regenerate_cd">Buat ulang draf balasan AI</string>
     <string name="polish_button_label">Rapikan</string>
     <string name="polish_button_cd">Rapikan pesan dengan AI</string>
     <string name="polish_panel_title">Draf AI (Rapikan)</string>
@@ -494,4 +498,107 @@
     <string name="auto_draft_manual_no_key_note">Atur API Key terlebih dahulu agar draf AI otomatis dapat dibuat.</string>
     <string name="room_draft_ai_badge">Draf AI otomatis siap diedit</string>
     <string name="room_draft_edited_badge">Draf tersimpan (editan admin)</string>
+
+    <!-- Log Penilaian Draf AI -->
+    <string name="draft_log_title">Log Draf</string>
+    <string name="draft_log_subtitle">%1$d draf dinilai lokal</string>
+    <string name="draft_log_open_btn">Log Draf</string>
+    <string name="draft_log_open_with_count">Log Draf (%1$d)</string>
+    <string name="draft_log_export_csv">Ekspor CSV</string>
+    <string name="draft_log_clear_all">Hapus log</string>
+    <string name="draft_log_clear_confirm_title">Hapus Semua Log Draf?</string>
+    <string name="draft_log_clear_confirm_desc">Seluruh catatan penilaian draf AI yang tersimpan di perangkat ini akan dihapus permanen.</string>
+    <string name="draft_log_cleared_toast">Semua log draf berhasil dihapus.</string>
+    <string name="draft_log_export_empty_toast">Belum ada log draf untuk diekspor.</string>
+    <string name="draft_log_export_share_title">Ekspor Log Draf CSV</string>
+    <string name="draft_log_export_failed_toast">Gagal mengekspor CSV: %1$s</string>
+    <string name="draft_log_privacy_note">Log hanya disimpan di HP. Saat ekspor CSV, nama kontak dihilangkan dan nomor telepon disamarkan, termasuk di dalam isi pesan.</string>
+    <string name="draft_log_filter_all">Semua</string>
+    <string name="draft_log_empty_title">Belum Ada Log Draf</string>
+    <string name="draft_log_empty_desc">Draf AI yang dibuat otomatis maupun lewat tombol buat draf di Mode Manual akan tercatat di sini untuk evaluasi.</string>
+    <string name="draft_log_empty_filtered">Tidak ada log draf dengan status ini.</string>
+    <string name="draft_log_label_customer">Pesan pelanggan</string>
+    <string name="draft_log_label_original">Draf AI asli</string>
+    <string name="draft_log_label_sent">Teks terkirim / ditempel</string>
+    <string name="draft_log_label_not_sent">Belum dikirim</string>
+    <string name="draft_log_summary_title">Ringkasan Penilaian</string>
+    <string name="draft_log_mark_wrong_btn">Draf salah</string>
+    <string name="draft_log_marked_wrong_badge">Ditandai salah</string>
+    <string name="draft_log_marked_wrong_toast">Draf ditandai salah.</string>
+    <string name="draft_log_regenerate_btn">Buat ulang</string>
+    <string name="draft_log_generate_menu">Buat draf AI</string>
+
+    <!-- Kontak BalasAI -->
+    <string name="contacts_section_title">Kontak BalasAI</string>
+    <string name="contacts_section_desc">Disimpan langsung di aplikasi tanpa izin atau akses kontak Android. Nomor WA dipakai lebih dulu saat mencocokkan pesan masuk, lalu nama persis di notifikasi WA.</string>
+    <string name="contacts_search_hint">Cari nama, nomor WA, label, atau catatan…</string>
+    <string name="contacts_export_btn">Ekspor</string>
+    <string name="contacts_import_btn">Impor</string>
+    <string name="contacts_empty_filtered">Tidak ada kontak yang cocok dengan pencarian.</string>
+    <string name="contacts_dialog_add_title">Tambah Kontak BalasAI</string>
+    <string name="contacts_dialog_edit_title">Edit Kontak BalasAI</string>
+    <string name="contacts_dialog_save_from_chat_title">Simpan Kontak</string>
+    <string name="contacts_name_label">Nama kontak</string>
+    <string name="contacts_name_hint">Contoh: Pak Budi (Servis iPhone)</string>
+    <string name="contacts_wa_number_label">Nomor WA (opsional)</string>
+    <string name="contacts_wa_number_hint">Contoh: 0812-3456-7890 atau +62812…</string>
+    <string name="contacts_wa_notif_name_label">Nama di notifikasi WA</string>
+    <string name="contacts_wa_notif_name_hint">Harus sama persis dengan judul notifikasi WA</string>
+    <string name="contacts_salutation_label">Sapaan</string>
+    <string name="contacts_salutation_default">Default global</string>
+    <string name="contacts_label_field">Label (opsional)</string>
+    <string name="contacts_label_hint">Contoh: VIP, Langganan, Supplier</string>
+    <string name="contacts_notes_label">Catatan (lokal)</string>
+    <string name="contacts_notes_hint">Catatan internal tentang pelanggan…</string>
+    <string name="contacts_notes_privacy_note">Catatan hanya disimpan di aplikasi dan tidak pernah dikirim ke AI.</string>
+    <string name="contacts_reply_rule_label">Aturan balasan</string>
+    <string name="contacts_in_allowlist_title">Izinkan saat filter daftar aktif</string>
+    <string name="contacts_in_allowlist_desc">Tetap ikut dalam daftar balas otomatis ketika sakelar Balas hanya ke daftar menyala.</string>
+    <string name="contacts_error_name_required">Nama kontak wajib diisi.</string>
+    <string name="contacts_error_key_required">Isi minimal salah satu: Nomor WA atau Nama di notifikasi WA.</string>
+    <string name="contacts_saved_toast">Kontak BalasAI tersimpan.</string>
+    <string name="contacts_updated_toast">Kontak BalasAI diperbarui.</string>
+    <string name="contacts_deleted_toast">Kontak BalasAI dihapus.</string>
+    <string name="contacts_export_empty_toast">Belum ada kontak untuk diekspor.</string>
+    <string name="contacts_export_share_title">Ekspor Cadangan Kontak BalasAI</string>
+    <string name="contacts_export_failed_toast">Gagal mengekspor kontak: %1$s</string>
+    <string name="contacts_import_success_toast">Impor selesai: %1$d ditambahkan, %2$d diperbarui.</string>
+    <string name="contacts_import_success_skipped_toast">Impor selesai: %1$d ditambahkan, %2$d diperbarui, %3$d dilewati.</string>
+    <string name="contacts_import_failed_toast">Gagal mengimpor kontak: %1$s</string>
+    <string name="contacts_save_from_chat_action">Simpan kontak</string>
+    <string name="contacts_edit_from_chat_action">Ubah kontak</string>
+    <string name="contacts_ambiguous_badge">Ambigu (%1$d)</string>
+    <string name="contacts_ambiguous_warning">Nama notifikasi ini cocok ke %1$d Kontak BalasAI. Balasan otomatis dinonaktifkan untuk keamanan.</string>
+    <string name="contacts_picker_title">Pilih Kontak BalasAI</string>
+    <string name="contacts_picker_empty">Belum ada Kontak BalasAI tersimpan. Tambahkan dari ruang chat atau Pengaturan.</string>
+    <string name="contacts_picker_no_number">Belum ada nomor WA</string>
+    <string name="contacts_picker_missing_number_toast">Kontak ini belum memiliki nomor WA. Silakan ketik nomor secara manual.</string>
+    <string name="contacts_customer_status_label">Status pelanggan</string>
+    <string name="contacts_customer_status_auto_hint">Diperbarui otomatis bila nomor WA cocok pasti dengan tiket. Pilihan manual tidak ditimpa sampai status tiket berubah lagi.</string>
+    <string name="contacts_customer_status_manual_hint">Isi nomor WA agar bisa disinkronkan dari tiket; tanpa nomor WA, ubah status secara manual.</string>
+    <string name="contacts_customer_status_updated_toast">Status pelanggan diperbarui ke %1$s.</string>
+    <string name="contacts_customer_status_change_action">Ubah status pelanggan</string>
+
+    <!-- Mode Balasan 4 Pilihan & Custom -->
+    <string name="reply_mode_full_auto_guard_title">Full Otomatis kini punya pengaman</string>
+    <string name="reply_mode_full_auto_guard_desc">Komplain, garansi, dan nego selalu dijadikan draf. Harga dan status servis hanya dikirim otomatis jika datanya tersedia di data toko atau tiket.</string>
+    <string name="reply_mode_info_ack">Mengerti</string>
+    <string name="reply_mode_custom_profiles_title">Setelan Custom Tersimpan</string>
+    <string name="reply_mode_custom_new_btn">Setelan Baru</string>
+    <string name="reply_mode_custom_rename_btn">Ubah Nama</string>
+    <string name="reply_mode_custom_delete_btn">Hapus</string>
+    <string name="reply_mode_custom_save_btn">Simpan Perubahan</string>
+    <string name="reply_mode_custom_risky_warning">Peringatan: %1$s disetel Kirim otomatis. Pastikan data toko/tiket akurat agar bot tidak salah menjawab atau menjanjikan hal berisiko.</string>
+    <string name="reply_mode_custom_mixed_hint">Jika satu pesan memuat beberapa jenis sekaligus, bot memakai tindakan paling ketat (Manual &gt; Draf &gt; Kirim otomatis).</string>
+    <string name="reply_mode_custom_name_label">Nama setelan</string>
+    <string name="reply_mode_custom_name_hint">Contoh: Jam Toko Ramai</string>
+    <string name="reply_mode_custom_delete_title">Hapus Setelan Custom?</string>
+    <string name="reply_mode_custom_delete_desc">Setelan \"%1$s\" akan dihapus permanen.</string>
+    <string name="reply_mode_confirm_switch_title">Ganti Mode ke %1$s?</string>
+    <string name="reply_mode_confirm_switch_desc">Antrean balasan yang belum terkirim akan dibatalkan. Aturan baru berlaku untuk pesan masuk berikutnya.</string>
+    <string name="reply_mode_confirm_profile_title">Aktifkan Setelan \"%1$s\"?</string>
+    <string name="reply_mode_confirm_profile_desc">Antrean balasan yang belum terkirim akan dibatalkan dan aturan setelan \"%1$s\" langsung dipakai untuk pesan berikutnya.</string>
+    <string name="reply_mode_confirm_update_title">Simpan Perubahan Setelan \"%1$s\"?</string>
+    <string name="reply_mode_confirm_update_desc">Antrean balasan yang belum terkirim akan dibatalkan agar memakai aturan terbaru.</string>
+    <string name="reply_mode_status_active_label">Mode aktif: %1$s</string>
 </resources>

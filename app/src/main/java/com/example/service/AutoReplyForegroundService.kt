@@ -104,21 +104,21 @@ class AutoReplyForegroundService : Service() {
 
         monitorJob = serviceScope.launch {
             val modeFlow = container.preferencesRepository.settings
-                .map { it.replyMode }
+                .map { it.replyMode to it.activeModeDisplayLabel }
                 .distinctUntilChanged()
-            combine(container.replyQueueScheduler.activeQueue, modeFlow) { queue, mode ->
-                queue to mode
-            }.collectLatest { (queue, mode) ->
+            combine(container.replyQueueScheduler.activeQueue, modeFlow) { queue, (mode, modeLabel) ->
+                Triple(queue, mode, modeLabel)
+            }.collectLatest { (queue, mode, modeLabel) ->
                 if (mode == ReplyMode.MANUAL || queue.isEmpty()) {
                     releaseWakeLock()
-                    updateNotification(queueSize = 0, nextRemainingSec = null, replyMode = mode)
+                    updateNotification(queueSize = 0, nextRemainingSec = null, replyMode = mode, modeLabel = modeLabel)
                 } else {
                     acquireBoundedWakeLock()
                     while (true) {
                         val now = System.currentTimeMillis()
                         val soonest = queue.minByOrNull { it.scheduledAtMs }
                         val remain = soonest?.remainingSeconds(now)
-                        updateNotification(queueSize = queue.size, nextRemainingSec = remain, replyMode = mode)
+                        updateNotification(queueSize = queue.size, nextRemainingSec = remain, replyMode = mode, modeLabel = modeLabel)
                         if (remain == null || remain <= 0) break
                         delay(1000L)
                     }
@@ -149,17 +149,23 @@ class AutoReplyForegroundService : Service() {
         }
     }
 
-    private fun updateNotification(queueSize: Int, nextRemainingSec: Int?, replyMode: ReplyMode) {
+    private fun updateNotification(
+        queueSize: Int,
+        nextRemainingSec: Int?,
+        replyMode: ReplyMode,
+        modeLabel: String = replyMode.label
+    ) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching {
-            manager.notify(NOTIFICATION_ID, buildNotification(queueSize, nextRemainingSec, replyMode))
+            manager.notify(NOTIFICATION_ID, buildNotification(queueSize, nextRemainingSec, replyMode, modeLabel))
         }
     }
 
     private fun buildNotification(
         queueSize: Int,
         nextRemainingSec: Int?,
-        replyMode: ReplyMode
+        replyMode: ReplyMode,
+        modeLabel: String = replyMode.label
     ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -182,7 +188,7 @@ class AutoReplyForegroundService : Service() {
         )
 
         val isManual = replyMode == ReplyMode.MANUAL
-        val title = if (isManual) "BalasAI · MODE MANUAL" else "BalasAI Aktif"
+        val title = if (isManual) "BalasAI · MODE MANUAL" else "BalasAI · $modeLabel"
         val contentText = when {
             isManual -> "Bot tidak membalas otomatis · pesan masuk ke Chat Penting"
             queueSize > 0 && nextRemainingSec != null ->

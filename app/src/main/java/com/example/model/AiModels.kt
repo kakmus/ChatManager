@@ -128,10 +128,85 @@ enum class LogStatus {
     }
 }
 
+enum class ContactReplyRule(val id: String, val label: String) {
+    FOLLOW_MODE("follow_mode", "Ikuti mode"),
+    ALWAYS_DRAFT("always_draft", "Selalu draf"),
+    NEVER_REPLY("never_reply", "Jangan balas");
+
+    companion object {
+        fun fromId(value: String?): ContactReplyRule =
+            entries.firstOrNull {
+                it.id.equals(value?.trim(), ignoreCase = true) ||
+                    it.name.equals(value?.trim(), ignoreCase = true)
+            } ?: FOLLOW_MODE
+    }
+}
+
+enum class CustomerStatus(val id: String, val label: String) {
+    TANYA("tanya", "Tanya"),
+    SERVIS_AKTIF("servis_aktif", "Servis Aktif"),
+    SELESAI_GARANSI("selesai_garansi", "Selesai/Garansi");
+
+    companion object {
+        fun fromId(value: String?): CustomerStatus =
+            entries.firstOrNull {
+                it.id.equals(value?.trim(), ignoreCase = true) ||
+                    it.name.equals(value?.trim(), ignoreCase = true) ||
+                    it.label.equals(value?.trim(), ignoreCase = true)
+            } ?: TANYA
+    }
+}
+
 data class AllowedContact(
-    val identifier: String,
-    val alias: String = ""
-)
+    val identifier: String = "",
+    val alias: String = "",
+    val id: String = "",
+    val waNumber: String = "",
+    val waNotificationName: String = "",
+    val salutation: DraftSalutation? = null,
+    val label: String = "",
+    val notes: String = "",
+    val replyRule: ContactReplyRule = ContactReplyRule.FOLLOW_MODE,
+    val customerStatus: CustomerStatus = CustomerStatus.TANYA,
+    val lastSyncedTicketSignature: String = "",
+    val inAllowlist: Boolean = true,
+    val updatedAt: Long = 0L
+) {
+    val displayName: String
+        get() = alias.trim().ifBlank {
+            waNotificationName.trim().ifBlank {
+                waNumber.trim().ifBlank { identifier.trim() }
+            }
+        }
+
+    val effectiveWaNumber: String
+        get() = waNumber.trim().ifBlank {
+            if (isPhoneLikeString(identifier)) identifier.trim() else ""
+        }
+
+    val effectiveWaNotificationName: String
+        get() = waNotificationName.trim().ifBlank {
+            if (!isPhoneLikeString(identifier)) identifier.trim() else ""
+        }
+
+    val effectiveKey: String
+        get() = id.trim().ifBlank {
+            identifier.trim().ifBlank {
+                effectiveWaNumber.ifBlank { effectiveWaNotificationName }
+            }
+        }
+
+    companion object {
+        private val PHONE_CHARS_REGEX = Regex("^[+]?[\\d\\s\\-().]+$")
+        private val PHONE_STRIP_REGEX = Regex("[\\s\\-().+]")
+
+        fun isPhoneLikeString(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || !PHONE_CHARS_REGEX.matches(trimmed)) return false
+            return trimmed.replace(PHONE_STRIP_REGEX, "").length >= 7
+        }
+    }
+}
 
 data class AppSettings(
     val isEnabled: Boolean = false,
@@ -177,10 +252,24 @@ data class AppSettings(
     val serviceTicketBaseUrl: String = ServiceTicketDefaults.DEFAULT_BASE_URL,
     val replyMode: ReplyMode = ReplyMode.OTOMATIS,
     val autoDraftInManualMode: Boolean = false,
+    val customReplyProfiles: List<CustomReplyProfile> = listOf(CustomReplyDefaults.defaultProfile()),
+    val activeCustomReplyProfileId: String = CustomReplyDefaults.DEFAULT_PROFILE_ID,
+    val fullAutoGuardInfoDismissed: Boolean = false,
     val polishDefaultGreeting: DraftGreeting = PolishDraftDefaults.DEFAULT_GREETING,
     val polishDefaultSalutation: DraftSalutation = PolishDraftDefaults.DEFAULT_SALUTATION,
     val polishAiRule: String = PolishDraftDefaults.DEFAULT_RULE
 ) {
+    val activeCustomReplyProfile: CustomReplyProfile
+        get() = customReplyProfiles.firstOrNull { it.id == activeCustomReplyProfileId }
+            ?: customReplyProfiles.firstOrNull()
+            ?: CustomReplyDefaults.defaultProfile()
+
+    val activeModeDisplayLabel: String
+        get() = if (replyMode == ReplyMode.CUSTOM) {
+            "Custom · ${activeCustomReplyProfile.name}"
+        } else {
+            replyMode.label
+        }
     val isConfigured: Boolean
         get() = apiKey.isNotBlank() &&
             detectedProvider != AiProvider.UNKNOWN &&
@@ -331,18 +420,118 @@ enum class ReplyMode(
     val description: String
 ) {
     OTOMATIS(
-        label = "Otomatis",
-        description = "Bot membalas pesan secara otomatis seperti sekarang."
+        label = "Full Otomatis",
+        description = "Balas otomatis dengan pengaman: komplain/garansi/nego selalu jadi draf; harga & status servis hanya dikirim jika ada di data toko atau tiket."
+    ),
+    SEMI_OTOMATIS(
+        label = "Semi Otomatis",
+        description = "Hanya sapaan, alamat, dan jam buka yang dikirim otomatis. Pesan lainnya menjadi draf di Chat Penting."
     ),
     MANUAL(
         label = "Manual",
         description = "Bot tidak mengirim apa pun sendiri. Pesan masuk tampil di Chat Penting, admin membalas dari ruang chat."
+    ),
+    CUSTOM(
+        label = "Custom",
+        description = "Atur sendiri tindakan Kirim otomatis / Draf / Manual untuk tiap jenis pesan dan simpan beberapa setelan."
     );
 
     companion object {
         fun fromString(raw: String?): ReplyMode =
             entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: OTOMATIS
     }
+}
+
+enum class MessageKind(
+    val id: String,
+    val label: String,
+    val isRiskyAuto: Boolean = false
+) {
+    SAPAAN("sapaan", "Sapaan"),
+    ALAMAT("alamat", "Alamat"),
+    JAM_BUKA("jam_buka", "Jam buka"),
+    HARGA("harga", "Harga", isRiskyAuto = true),
+    STATUS_SERVIS("status_servis", "Status servis", isRiskyAuto = true),
+    KOMPLAIN_GARANSI_NEGO("komplain_garansi_nego", "Komplain / Garansi / Nego", isRiskyAuto = true),
+    LAINNYA("lainnya", "Lainnya");
+
+    companion object {
+        fun fromId(raw: String?): MessageKind? =
+            entries.firstOrNull {
+                it.id.equals(raw?.trim(), ignoreCase = true) ||
+                    it.name.equals(raw?.trim(), ignoreCase = true)
+            }
+    }
+}
+
+enum class ReplyActionType(
+    val id: String,
+    val label: String,
+    val strictness: Int
+) {
+    AUTO("auto", "Kirim otomatis", 1),
+    DRAFT("draft", "Draf", 2),
+    MANUAL("manual", "Manual", 3);
+
+    companion object {
+        fun fromId(raw: String?): ReplyActionType =
+            entries.firstOrNull {
+                it.id.equals(raw?.trim(), ignoreCase = true) ||
+                    it.name.equals(raw?.trim(), ignoreCase = true)
+            } ?: DRAFT
+
+        fun strictestOf(actions: Collection<ReplyActionType>): ReplyActionType =
+            actions.maxByOrNull { it.strictness } ?: DRAFT
+    }
+}
+
+data class CustomReplyProfile(
+    val id: String,
+    val name: String,
+    val rules: Map<MessageKind, ReplyActionType> = CustomReplyDefaults.semiRules(),
+    val updatedAt: Long = 0L
+) {
+    fun actionFor(kind: MessageKind): ReplyActionType =
+        rules[kind] ?: CustomReplyDefaults.semiRules()[kind] ?: ReplyActionType.DRAFT
+
+    fun riskyAutoKinds(): List<MessageKind> =
+        MessageKind.entries.filter { it.isRiskyAuto && actionFor(it) == ReplyActionType.AUTO }
+}
+
+object CustomReplyDefaults {
+    const val DEFAULT_PROFILE_ID = "default_custom"
+    const val DEFAULT_PROFILE_NAME = "Setelan Custom 1"
+
+    fun semiRules(): Map<MessageKind, ReplyActionType> = mapOf(
+        MessageKind.SAPAAN to ReplyActionType.AUTO,
+        MessageKind.ALAMAT to ReplyActionType.AUTO,
+        MessageKind.JAM_BUKA to ReplyActionType.AUTO,
+        MessageKind.HARGA to ReplyActionType.DRAFT,
+        MessageKind.STATUS_SERVIS to ReplyActionType.DRAFT,
+        MessageKind.KOMPLAIN_GARANSI_NEGO to ReplyActionType.DRAFT,
+        MessageKind.LAINNYA to ReplyActionType.DRAFT
+    )
+
+    fun fullAutoRules(): Map<MessageKind, ReplyActionType> = mapOf(
+        MessageKind.SAPAAN to ReplyActionType.AUTO,
+        MessageKind.ALAMAT to ReplyActionType.AUTO,
+        MessageKind.JAM_BUKA to ReplyActionType.AUTO,
+        MessageKind.HARGA to ReplyActionType.AUTO,
+        MessageKind.STATUS_SERVIS to ReplyActionType.AUTO,
+        MessageKind.KOMPLAIN_GARANSI_NEGO to ReplyActionType.DRAFT,
+        MessageKind.LAINNYA to ReplyActionType.AUTO
+    )
+
+    fun normalizedRules(raw: Map<MessageKind, ReplyActionType>): Map<MessageKind, ReplyActionType> {
+        val defaults = semiRules()
+        return MessageKind.entries.associateWith { kind -> raw[kind] ?: defaults[kind] ?: ReplyActionType.DRAFT }
+    }
+
+    fun defaultProfile(): CustomReplyProfile = CustomReplyProfile(
+        id = DEFAULT_PROFILE_ID,
+        name = DEFAULT_PROFILE_NAME,
+        rules = semiRules()
+    )
 }
 
 enum class DraftGreeting(
@@ -414,5 +603,26 @@ object PolishDraftDefaults {
             "- Keluarkan hanya teks balasan."
 }
 
+enum class DraftEvaluationStatus(val label: String) {
+    BENAR("Benar"),
+    PERBAIKAN("Perbaikan"),
+    SALAH("Salah"),
+    DIBUAT_ULANG("Dibuat ulang"),
+    BELUM_DINILAI("Belum dinilai");
 
+    companion object {
+        fun fromName(raw: String): DraftEvaluationStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: BELUM_DINILAI
+    }
+}
 
+enum class DraftEvaluationSource(val label: String) {
+    AUTO("Otomatis"),
+    MANUAL("Tombol buat draf"),
+    REGENERATE("Buat ulang");
+
+    companion object {
+        fun fromName(raw: String): DraftEvaluationSource =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MANUAL
+    }
+}

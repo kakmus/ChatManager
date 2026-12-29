@@ -110,6 +110,7 @@ import com.example.data.SecureKeyStore
 import com.example.data.ServiceTicketRepository
 import com.example.model.AiModelOption
 import com.example.model.AiProvider
+import com.example.model.AllowedContact
 import com.example.model.AppSettings
 import com.example.model.DraftGreeting
 import com.example.model.DraftSalutation
@@ -118,8 +119,13 @@ import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
 import com.example.model.PromptPreset
 import com.example.model.PromptPresets
+import com.example.model.CustomReplyProfile
+import com.example.model.MessageKind
+import com.example.model.ReplyActionType
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
+import com.example.ui.components.CustomReplyProfileEditor
+import com.example.ui.components.FullAutoGuardInfoBanner
 import com.example.model.ReplyTemplateGroupValidationResult
 import com.example.model.ReplyTemplateLocalState
 import com.example.model.ReplyTemplateUiState
@@ -191,6 +197,13 @@ fun SettingsScreen(
     onSetExcludedContacts: (String) -> Unit,
     onSetReplyMode: (ReplyMode) -> Unit = {},
     onToggleAutoDraftInManualMode: (Boolean) -> Unit = {},
+    onSelectCustomReplyProfile: (String) -> Unit = {},
+    onCreateCustomReplyProfile: (name: String, rules: Map<MessageKind, ReplyActionType>) -> CustomReplyProfile? = { _, _ -> null },
+    onUpdateCustomReplyProfile: (profileId: String, newName: String?, rules: Map<MessageKind, ReplyActionType>?) -> Boolean = { _, _, _ -> false },
+    onDeleteCustomReplyProfile: (profileId: String) -> Boolean = { false },
+    onDismissFullAutoGuardInfo: () -> Unit = {},
+    draftEvaluationCount: Int = 0,
+    onOpenDraftLogs: () -> Unit = {},
     onToggleWaPersonal: (Boolean) -> Unit,
     onToggleWaBusiness: (Boolean) -> Unit,
     onClearAllLogs: () -> Unit,
@@ -226,6 +239,17 @@ fun SettingsScreen(
     onAddAllowedContact: (identifier: String, alias: String) -> Boolean = { _, _ -> false },
     onUpdateAllowedContact: (oldIdentifier: String, newIdentifier: String, newAlias: String) -> Boolean = { _, _, _ -> false },
     onRemoveAllowedContact: (identifier: String) -> Unit = {},
+    onSaveContact: (contact: AllowedContact, editingKey: String?) -> Result<AllowedContact> = { contact, editingKey ->
+        val ok = if (editingKey.isNullOrBlank()) {
+            onAddAllowedContact(contact.identifier, contact.alias)
+        } else {
+            onUpdateAllowedContact(editingKey, contact.identifier, contact.alias)
+        }
+        if (ok) Result.success(contact) else Result.failure(IllegalArgumentException("Gagal menyimpan kontak."))
+    },
+    onRemoveContactByKey: (String) -> Unit = onRemoveAllowedContact,
+    onExportContactsBackup: (Context) -> Unit = {},
+    onImportContactsBackupUri: (android.net.Uri) -> Unit = {},
     incomingRecordCount: Int = 0,
     onToggleRecordIncoming: (Boolean) -> Unit = {},
     onExportIncomingRecords: (Context, Boolean) -> Unit = { _, _ -> },
@@ -337,6 +361,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             onImportCustomRulesUri(uri)
+        }
+    }
+
+    val contactsBackupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportContactsBackupUri(uri)
         }
     }
 
@@ -556,7 +588,7 @@ fun SettingsScreen(
         settings.waBusinessEnabled -> "WA Business"
         else -> "Tidak ada aplikasi aktif"
     }
-    val modePrefix = if (settings.replyMode == ReplyMode.MANUAL) "Manual · " else "Otomatis · "
+    val modePrefix = "${settings.activeModeDisplayLabel} · "
     val repliesSummary = "$modePrefix$activeAppsSummary · jeda ${settings.replyDelaySeconds} dtk"
     val adminSummary = buildString {
         if (unresolvedImportantCount > 0) {
@@ -1584,30 +1616,37 @@ fun SettingsScreen(
                     icon = Icons.Outlined.ChatBubbleOutline
                 )
                 Text(
-                    text = "Pilih apakah bot membalas pesan secara otomatis atau hanya menampung pesan masuk di Chat Penting untuk dibalas admin.",
+                    text = "Pilih cara bot menangani pesan masuk. Mengganti mode atau setelan aktif akan membatalkan antrean kirim yang tertunda.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!settings.fullAutoGuardInfoDismissed) {
+                    FullAutoGuardInfoBanner(onDismiss = onDismissFullAutoGuardInfo)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReplyMode.entries.forEach { mode ->
                         val isSelected = settings.replyMode == mode
                         val isManualOption = mode == ReplyMode.MANUAL
+                        val isCustomOption = mode == ReplyMode.CUSTOM
                         val containerColor = when {
                             isSelected && isManualOption -> MaterialTheme.colorScheme.tertiaryContainer
+                            isSelected && isCustomOption -> MaterialTheme.colorScheme.secondaryContainer
                             isSelected -> MaterialTheme.colorScheme.primaryContainer
                             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         }
                         val contentColor = when {
                             isSelected && isManualOption -> MaterialTheme.colorScheme.onTertiaryContainer
+                            isSelected && isCustomOption -> MaterialTheme.colorScheme.onSecondaryContainer
                             isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val borderColor = when {
                             isSelected && isManualOption -> MaterialTheme.colorScheme.tertiary
+                            isSelected && isCustomOption -> MaterialTheme.colorScheme.secondary
                             isSelected -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
-                        val tag = if (mode == ReplyMode.MANUAL) "reply_mode_manual" else "reply_mode_otomatis"
+                        val tag = "reply_mode_${mode.name.lowercase()}"
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1679,6 +1718,17 @@ fun SettingsScreen(
                         }
                     }
                 }
+                AnimatedVisibility(visible = settings.replyMode == ReplyMode.CUSTOM) {
+                    CustomReplyProfileEditor(
+                        profiles = settings.customReplyProfiles,
+                        activeProfile = settings.activeCustomReplyProfile,
+                        onSelectProfile = onSelectCustomReplyProfile,
+                        onCreateProfile = onCreateCustomReplyProfile,
+                        onUpdateProfile = onUpdateCustomReplyProfile,
+                        onDeleteProfile = onDeleteCustomReplyProfile,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
                 AnimatedVisibility(visible = settings.replyMode == ReplyMode.MANUAL) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -1731,6 +1781,22 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+                OutlinedButton(
+                    onClick = onOpenDraftLogs,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_draft_log_from_settings_btn")
+                ) {
+                    Text(
+                        text = if (draftEvaluationCount > 0) {
+                            stringResource(R.string.draft_log_open_with_count, draftEvaluationCount)
+                        } else {
+                            stringResource(R.string.draft_log_open_btn)
+                        }
+                    )
                 }
                 Text(
                     text = "Sakelar utama di halaman Status tetap berlaku. Saat OFF, aplikasi tidak memproses pesan masuk.",
@@ -1885,7 +1951,13 @@ fun SettingsScreen(
                     onToggleOnlyAllowed = onToggleOnlyAllowed,
                     onAddContact = onAddAllowedContact,
                     onUpdateContact = onUpdateAllowedContact,
-                    onRemoveContact = onRemoveAllowedContact
+                    onRemoveContact = onRemoveAllowedContact,
+                    onSaveContact = onSaveContact,
+                    onRemoveContactByKey = onRemoveContactByKey,
+                    onExportContactsBackup = { onExportContactsBackup(context) },
+                    onImportContactsBackup = {
+                        contactsBackupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }
                 )
             }
         }
@@ -2011,24 +2083,17 @@ fun SettingsScreen(
     }
 
     pendingReplyMode?.let { targetMode ->
-        val switchingToManual = targetMode == ReplyMode.MANUAL
         AlertDialog(
             onDismissRequest = { pendingReplyMode = null },
             title = {
-                Text(
-                    text = if (switchingToManual) {
-                        "Aktifkan Mode Manual?"
-                    } else {
-                        "Kembali ke Mode Otomatis?"
-                    }
-                )
+                Text(stringResource(R.string.reply_mode_confirm_switch_title, targetMode.label))
             },
             text = {
                 Text(
-                    text = if (switchingToManual) {
-                        "Semua kiriman otomatis akan dimatikan (balasan AI, cadangan, serahkan ke owner, dan status tiket). Antrean yang belum terkirim akan dibatalkan, dan semua pesan yang lolos filter akan masuk ke Chat Penting untuk dibalas admin."
+                    text = if (targetMode == ReplyMode.MANUAL) {
+                        "Semua kiriman otomatis akan dimatikan. Antrean yang belum terkirim akan dibatalkan, dan semua pesan yang lolos filter akan masuk ke Chat Penting untuk dibalas admin."
                     } else {
-                        "Bot akan kembali membalas otomatis hanya untuk pesan baru yang masuk setelah ini. Pesan lama di Chat Penting tidak akan dibalas otomatis."
+                        "${stringResource(R.string.reply_mode_confirm_switch_desc)}\n\n${targetMode.description}"
                     }
                 )
             },
@@ -2040,7 +2105,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.testTag("confirm_reply_mode_change")
                 ) {
-                    Text(if (switchingToManual) "Aktifkan Manual" else "Aktifkan Otomatis")
+                    Text("Aktifkan ${targetMode.label}")
                 }
             },
             dismissButton = {

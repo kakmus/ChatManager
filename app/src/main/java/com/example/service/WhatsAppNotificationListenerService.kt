@@ -12,12 +12,18 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import com.example.BalasAiApplication
 import com.example.data.AllowedContactHelper
+import com.example.data.ContactMatchResult
 import com.example.data.ImportantChatRepository
 import com.example.data.ReplyLogEntity
 import com.example.data.ServiceTicketRepository
 import com.example.model.ChatMessageOrigin
+import com.example.model.ContactReplyRule
+import com.example.model.CustomerStatus
+import com.example.model.DraftEvaluationSource
 import com.example.model.ImportantCategory
 import com.example.model.LogStatus
+import com.example.model.MessageKind
+import com.example.model.ReplyActionType
 import com.example.model.ReplyMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -193,8 +199,17 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
         // Simpan aksi balas terakhir dan contentIntent notifikasi asli di memori untuk
         // tombol "Balas" manual di ruang chat serta tombol "Buka & tempel" saat gagal kirim.
+        val phoneHint = if (!extracted.isSelfSent && !isGroupMsg) {
+            extractPhoneHintFromNotification(notification)
+        } else {
+            null
+        }
+        val candidateWithPhone = if (!phoneHint.isNullOrBlank()) {
+            extracted.copy(phoneNumber = phoneHint)
+        } else {
+            extracted
+        }
         if (!extracted.isSelfSent) {
-            val phoneHint = if (isGroupMsg) null else extractPhoneHintFromNotification(notification)
             if (replyAction != null) {
                 container.replyActionStore.put(
                     packageName = pkg,
@@ -247,7 +262,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             sender = extracted.senderName
         )
 
-        val decision = container.filterEngine.evaluate(extracted, settings)
+        val decision = container.filterEngine.evaluate(candidateWithPhone, settings)
         if (settings.recordIncomingEnabled) {
             val (decisionLabel, decisionCode, decisionReason) = when (decision) {
                 FilterDecision.Allow -> Triple("ALLOW", "ALLOW", "Lolos filter")
@@ -300,21 +315,69 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             FilterDecision.Allow -> Unit
         }
 
-        if (settings.replyMode == ReplyMode.MANUAL) {
+        if (settings.serviceTicketEnabled) {
+            val cachedMatches = container.serviceTicketRepository.matchContactStatuses(settings.allowedContacts)
+            if (cachedMatches.isNotEmpty()) {
+                container.preferencesRepository.applyTicketStatusSync(cachedMatches)
+            }
+        }
+        val latestSettingsForMatch = container.preferencesRepository.settings.value
+        val contactMatch = AllowedContactHelper.matchIncoming(
+            senderName = extracted.senderName,
+            phoneNumber = phoneHint,
+            contacts = latestSettingsForMatch.allowedContacts
+        )
+        val isAmbiguousContact = contactMatch is ContactMatchResult.Ambiguous
+        val isAlwaysDraftContact = contactMatch is ContactMatchResult.Single &&
+            contactMatch.contact.replyRule == ContactReplyRule.ALWAYS_DRAFT
+        val phraseMatchForGuard = OwnerHandoffManager.findMatchingPhraseWithCategory(
+            messageText = extracted.messageText,
+            rawPhrases = latestSettingsForMatch.ownerHandoffPhrases
+        )
+        val isWarrantyComplaintBlocked = contactMatch is ContactMatchResult.Single &&
+            contactMatch.contact.customerStatus == CustomerStatus.SELESAI_GARANSI &&
+            (IncomingMessageClassifier.isComplaintOrWarranty(extracted.messageText) ||
+                phraseMatchForGuard?.category == ImportantCategory.KOMPLAIN)
+        val detectedKinds = IncomingMessageClassifier.classifyMessageKinds(
+            message = extracted.messageText,
+            ownerHandoffPhrases = latestSettingsForMatch.ownerHandoffPhrases
+        )
+        val effectiveModeAction = IncomingMessageClassifier.resolveEffectiveAction(
+            mode = latestSettingsForMatch.replyMode,
+            customProfile = latestSettingsForMatch.activeCustomReplyProfile,
+            kinds = detectedKinds
+        )
+        val activeModeLabel = latestSettingsForMatch.activeModeDisplayLabel
+        val isManualMode = latestSettingsForMatch.replyMode == ReplyMode.MANUAL
+        val shouldRouteToManual = isManualMode ||
+            effectiveModeAction != ReplyActionType.AUTO ||
+            isAmbiguousContact ||
+            isAlwaysDraftContact ||
+            isWarrantyComplaintBlocked
+
+        if (shouldRouteToManual) {
             val manualKey = OwnerHandoffManager.buildSenderKey(pkg, extracted.senderName)
-            val phraseMatch = OwnerHandoffManager.findMatchingPhraseWithCategory(
-                messageText = extracted.messageText,
-                rawPhrases = settings.ownerHandoffPhrases
-            )
+            val phraseMatch = phraseMatchForGuard
             val mediaInfo = IncomingMessageClassifier.inspectMessage(extracted.messageText)
             val category = when {
+                isWarrantyComplaintBlocked -> ImportantCategory.KOMPLAIN
+                MessageKind.KOMPLAIN_GARANSI_NEGO in detectedKinds -> ImportantCategory.KOMPLAIN
                 phraseMatch != null -> phraseMatch.category
                 IncomingMessageClassifier.isLostReceipt(extracted.messageText) -> ImportantCategory.CEK_STATUS
+                MessageKind.STATUS_SERVIS in detectedKinds -> ImportantCategory.CEK_STATUS
+                MessageKind.HARGA in detectedKinds -> ImportantCategory.CEK_HARGA
                 mediaInfo is MediaInspectionResult.MediaWithCaption ->
                     IncomingMessageClassifier.inferMediaCategory(mediaInfo.caption)
                 else -> ImportantCategory.LAINNYA
             }
+            val kindsLabel = detectedKinds.joinToString(", ") { it.label }
             val summary = when {
+                isAmbiguousContact -> {
+                    val count = (contactMatch as ContactMatchResult.Ambiguous).contacts.size
+                    "Nama cocok ke $count kontak — cek manual (tanpa kirim otomatis)"
+                }
+                isWarrantyComplaintBlocked -> "Status Selesai/Garansi — komplain/garansi tidak dibalas otomatis"
+                isAlwaysDraftContact -> "Aturan kontak: Selalu draf (tanpa kirim otomatis)"
                 phraseMatch != null -> "Frasa pemicu: ${phraseMatch.phrase}"
                 IncomingMessageClassifier.isLostReceipt(extracted.messageText) ->
                     "Pelanggan melapor struk/kode hilang"
@@ -322,7 +385,35 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                     "${mediaInfo.count} media masuk (${mediaInfo.labelText}) tanpa keterangan"
                 mediaInfo is MediaInspectionResult.MediaWithCaption ->
                     "${mediaInfo.count} media (${mediaInfo.labelText}) · keterangan: ${mediaInfo.caption.take(120)}"
-                else -> "Pesan masuk (Mode Manual)"
+                isManualMode -> "Pesan masuk (Mode Manual)"
+                else -> "$activeModeLabel · $kindsLabel (${effectiveModeAction.label})"
+            }
+            val skipReasonText = when {
+                isAmbiguousContact -> {
+                    val count = (contactMatch as ContactMatchResult.Ambiguous).contacts.size
+                    "Nama cocok ke $count Kontak BalasAI; tidak dikirim otomatis."
+                }
+                isWarrantyComplaintBlocked ->
+                    "Status Selesai/Garansi: pesan komplain/garansi tidak boleh dibalas otomatis."
+                isAlwaysDraftContact -> "Aturan kontak Selalu draf; masuk ke Chat Penting tanpa balasan otomatis."
+                isManualMode -> "Mode Manual: masuk ke Chat Penting tanpa balasan otomatis."
+                else -> "$activeModeLabel: pesan ($kindsLabel) diarahkan ke ${effectiveModeAction.label} tanpa kirim otomatis."
+            }
+            val diagCode = when {
+                isAmbiguousContact -> "CONTACT_AMBIGUOUS"
+                isWarrantyComplaintBlocked -> "CUSTOMER_WARRANTY_NO_AUTO"
+                isAlwaysDraftContact -> "CONTACT_ALWAYS_DRAFT"
+                isManualMode -> "MODE_MANUAL"
+                effectiveModeAction == ReplyActionType.DRAFT -> "MODE_RULE_DRAFT"
+                else -> "MODE_RULE_MANUAL"
+            }
+            val shouldAutoDraftForContact = when {
+                isAmbiguousContact -> false
+                isWarrantyComplaintBlocked -> false
+                isAlwaysDraftContact -> true
+                isManualMode -> latestSettingsForMatch.autoDraftInManualMode
+                effectiveModeAction == ReplyActionType.DRAFT -> true
+                else -> false
             }
 
             if (settings.isEnabled && !AutoReplyForegroundService.isRunning.value) {
@@ -377,7 +468,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                         senderName = extracted.senderName,
                         incomingMessage = extracted.messageText,
                         status = LogStatus.SKIPPED.name,
-                        reason = "Mode Manual: masuk ke Chat Penting tanpa balasan otomatis.",
+                        reason = skipReasonText,
                         providerName = "Manual",
                         modelId = "mode_manual"
                     )
@@ -393,11 +484,11 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 )
                 diag.record(
                     DiagnosticStage.FILTER_SKIP,
-                    "[MODE_MANUAL] Disimpan ke Chat Penting (tanpa balasan otomatis)",
+                    "[$diagCode] Disimpan ke Chat Penting (tanpa balasan otomatis)",
                     packageName = pkg,
                     sender = extracted.senderName
                 )
-                if (settings.autoDraftInManualMode) {
+                if (shouldAutoDraftForContact) {
                     if (!settings.isConfigured) {
                         diag.record(
                             DiagnosticStage.ERROR,
@@ -417,21 +508,26 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                                 )
                             } else {
                                 val draftResult = container.generateManualReplyDraft(
-                                    settings = settings,
+                                    settings = latestSettingsForMatch,
                                     senderName = extracted.senderName,
                                     packageName = pkg,
                                     incomingMessage = upsert.combinedMessage.ifBlank { extracted.messageText },
                                     style = ManualReplyStyle.RAMAH,
-                                    adminIntent = ""
+                                    adminIntent = "",
+                                    phoneNumber = phoneHint
                                 )
                                 when (val outcome = draftResult.outcome) {
                                     is ManualDraftOutcome.Success -> {
                                         if (draftResult.cleanedDraft.isNotBlank()) {
-                                            val saved = container.importantChatRepository.saveAutoDraftIfAllowed(
+                                            val customerMsgForLog = upsert.combinedMessage.ifBlank { extracted.messageText }
+                                            val saved = container.saveAutoDraftWithEvaluation(
                                                 chatId = upsert.id,
+                                                senderKey = manualKey,
+                                                senderName = extracted.senderName,
+                                                customerMessage = customerMsgForLog,
                                                 draftText = draftResult.cleanedDraft,
                                                 draftMeta = draftResult.meta,
-                                                provider = draftResult.providerName,
+                                                providerName = draftResult.providerName,
                                                 modelId = draftResult.modelId,
                                                 latencyMs = draftResult.latencyMs,
                                                 usedBackup = draftResult.usedBackup
@@ -728,7 +824,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             messageText = extracted.messageText,
             delaySeconds = effectiveDelaySeconds,
             payload = replyAction,
-            messageTimestamp = extracted.messageTimestamp
+            messageTimestamp = extracted.messageTimestamp,
+            phoneNumber = phoneHint
         )
 
         when (enqueueResult) {

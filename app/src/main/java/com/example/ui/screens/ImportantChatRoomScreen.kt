@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,10 +85,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.heightIn
 import com.example.R
 import com.example.data.AllowedContactHelper
+import com.example.data.ContactMatchResult
 import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatThread
 import com.example.model.AllowedContact
 import com.example.model.ChatMessageOrigin
+import com.example.model.ContactReplyRule
+import com.example.model.CustomerStatus
 import com.example.model.DraftGreeting
 import com.example.model.DraftSalutation
 import com.example.model.ImportantChatStatus
@@ -94,6 +99,8 @@ import com.example.model.ReplyTemplate
 import com.example.model.ReplyTemplateGroup
 import com.example.service.ManualReplyHelper
 import com.example.service.ManualReplyStyle
+import com.example.ui.components.ContactReplyRuleBadge
+import com.example.ui.components.CustomerStatusBadge
 import com.example.ui.components.PlaceholderWarningDialog
 import com.example.ui.components.PolishDraftPanel
 import com.example.ui.components.StatusPill
@@ -105,6 +112,22 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+enum class RoomAiActionMode {
+    SUGGEST,
+    REGENERATE,
+    POLISH
+}
+
+internal fun resolveRoomAiActionMode(
+    draftText: String,
+    isDraftAdminEdited: Boolean,
+    hasAiDraftOrigin: Boolean
+): RoomAiActionMode = when {
+    draftText.isBlank() -> RoomAiActionMode.SUGGEST
+    !isDraftAdminEdited && hasAiDraftOrigin -> RoomAiActionMode.REGENERATE
+    else -> RoomAiActionMode.POLISH
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,6 +141,8 @@ fun ImportantChatRoomScreen(
     onSelectStyle: (ManualReplyStyle) -> Unit,
     onDraftChange: (String) -> Unit,
     onGenerateDraft: () -> Unit,
+    onRegenerateDraft: () -> Unit = {},
+    onMarkDraftWrong: () -> Unit = {},
     onStartPolishDraft: () -> Unit = {},
     onSelectPolishGreeting: (DraftGreeting) -> Unit = {},
     onSelectPolishSalutation: (DraftSalutation) -> Unit = {},
@@ -135,6 +160,7 @@ fun ImportantChatRoomScreen(
     onRequestAddAllowed: () -> Unit = {},
     onRequestEditAllowedAlias: (AllowedContact) -> Unit = {},
     onRequestRemoveAllowed: (AllowedContact) -> Unit = {},
+    onUpdateContactCustomerStatus: (contactKey: String, newStatus: CustomerStatus) -> Unit = { _, _ -> },
     replyTemplates: List<ReplyTemplate> = emptyList(),
     replyTemplateGroups: List<ReplyTemplateGroup> = emptyList(),
     modifier: Modifier = Modifier
@@ -143,11 +169,29 @@ fun ImportantChatRoomScreen(
     val chatColors = rememberChatColors()
     val listState = rememberLazyListState()
     var showMenu by remember { mutableStateOf(false) }
+    var showStatusMenu by remember { mutableStateOf(false) }
     var showTemplatePicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var pendingPlaceholderAction by remember { mutableStateOf<String?>(null) }
     val draftPlaceholders = remember(replyState.draftText) {
         ManualReplyHelper.findPlaceholders(replyState.draftText)
+    }
+    val hasCustomerMessage = remember(messages, replyState.chat?.originalMessage, replyState.recentMessages) {
+        messages.any { ChatMessageOrigin.fromString(it.origin) == ChatMessageOrigin.CUSTOMER } ||
+            replyState.chat?.originalMessage?.isNotBlank() == true ||
+            replyState.recentMessages.any { it.incomingMessage.isNotBlank() }
+    }
+    val aiActionMode = remember(
+        replyState.draftText,
+        replyState.isDraftAdminEdited,
+        replyState.activeDraftLogId,
+        replyState.lastDraftMeta
+    ) {
+        resolveRoomAiActionMode(
+            draftText = replyState.draftText,
+            isDraftAdminEdited = replyState.isDraftAdminEdited,
+            hasAiDraftOrigin = replyState.activeDraftLogId > 0L || !replyState.lastDraftMeta.isNullOrBlank()
+        )
     }
     val emptyTemplateToast = stringResource(R.string.room_template_empty_toast)
     val todayLabel = stringResource(R.string.chat_date_today)
@@ -155,16 +199,26 @@ fun ImportantChatRoomScreen(
     val groupLabel = stringResource(R.string.chat_label_group)
     val pausedLabel = stringResource(R.string.chat_label_bot_paused)
     val canManageAllowed = !(thread.isGroup && ignoreGroups)
-    val allowedEntry = remember(thread.senderName, canManageAllowed, allowedContacts) {
+    val contactMatch = remember(thread.senderName, replyState.knownPhoneNumber, canManageAllowed, allowedContacts) {
         if (canManageAllowed) {
-            AllowedContactHelper.findMatch(thread.senderName, allowedContacts)
+            AllowedContactHelper.matchIncoming(
+                senderName = thread.senderName,
+                phoneNumber = replyState.knownPhoneNumber,
+                contacts = allowedContacts
+            )
         } else {
-            null
+            ContactMatchResult.None
         }
     }
-    val displayName = remember(thread.senderName, canManageAllowed, allowedContacts) {
+    val allowedEntry = (contactMatch as? ContactMatchResult.Single)?.contact
+    val ambiguousMatches = (contactMatch as? ContactMatchResult.Ambiguous)?.contacts.orEmpty()
+    val displayName = remember(thread.senderName, replyState.knownPhoneNumber, canManageAllowed, allowedContacts) {
         if (canManageAllowed) {
-            AllowedContactHelper.displayNameFor(thread.senderName, allowedContacts)
+            AllowedContactHelper.displayNameFor(
+                identifier = thread.senderName,
+                allowedContacts = allowedContacts,
+                phoneNumber = replyState.knownPhoneNumber
+            )
         } else {
             thread.senderName
         }
@@ -302,20 +356,81 @@ fun ImportantChatRoomScreen(
                                     .size(15.dp)
                                     .testTag("room_allowed_badge")
                             )
+                            if (allowedEntry.replyRule != ContactReplyRule.FOLLOW_MODE) {
+                                ContactReplyRuleBadge(
+                                    rule = allowedEntry.replyRule,
+                                    modifier = Modifier.testTag("room_contact_rule_badge")
+                                )
+                            }
+                        } else if (ambiguousMatches.isNotEmpty()) {
+                            StatusPill(
+                                text = stringResource(R.string.contacts_ambiguous_badge, ambiguousMatches.size),
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                leadingIcon = Icons.Filled.WarningAmber,
+                                modifier = Modifier.testTag("room_contact_ambiguous_badge")
+                            )
                         }
                     }
-                    val subtitle = buildList {
-                        if (thread.isGroup) add(groupLabel)
-                        add(thread.appLabel)
-                        if (isPaused) add(pausedLabel)
-                    }.joinToString(" · ")
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isPaused) MaterialTheme.colorScheme.tertiary else chatColors.metaText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val subtitle = buildList {
+                            if (thread.isGroup) add(groupLabel)
+                            add(thread.appLabel)
+                            if (isPaused) add(pausedLabel)
+                        }.joinToString(" · ")
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isPaused) MaterialTheme.colorScheme.tertiary else chatColors.metaText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (allowedEntry != null) {
+                            Box {
+                                CustomerStatusBadge(
+                                    status = allowedEntry.customerStatus,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { showStatusMenu = true }
+                                        .testTag("room_customer_status_badge")
+                                )
+                                DropdownMenu(
+                                    expanded = showStatusMenu,
+                                    onDismissRequest = { showStatusMenu = false }
+                                ) {
+                                    CustomerStatus.entries.forEach { status ->
+                                        val isSelected = allowedEntry.customerStatus == status
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = status.label,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            leadingIcon = if (isSelected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                showStatusMenu = false
+                                                onUpdateContactCustomerStatus(allowedEntry.effectiveKey, status)
+                                            },
+                                            modifier = Modifier.testTag("room_status_option_${status.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Box {
                     IconButton(
@@ -335,7 +450,7 @@ fun ImportantChatRoomScreen(
                         if (canManageAllowed) {
                             if (allowedEntry == null) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.allowed_add_to_reply_list)) },
+                                    text = { Text(stringResource(R.string.contacts_save_from_chat_action)) },
                                     leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
@@ -345,7 +460,7 @@ fun ImportantChatRoomScreen(
                                 )
                             } else {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.allowed_edit_alias_action)) },
+                                    text = { Text(stringResource(R.string.contacts_edit_from_chat_action)) },
                                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
@@ -353,6 +468,31 @@ fun ImportantChatRoomScreen(
                                     },
                                     modifier = Modifier.testTag("room_menu_edit_alias")
                                 )
+                                CustomerStatus.entries.forEach { status ->
+                                    val isCurrent = allowedEntry.customerStatus == status
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${stringResource(R.string.contacts_customer_status_change_action)}: ${status.label}",
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = if (isCurrent) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            showMenu = false
+                                            onUpdateContactCustomerStatus(allowedEntry.effectiveKey, status)
+                                        },
+                                        modifier = Modifier.testTag("room_menu_status_${status.id}")
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -388,6 +528,16 @@ fun ImportantChatRoomScreen(
                                 modifier = Modifier.testTag("room_menu_done")
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.draft_log_generate_menu)) },
+                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null) },
+                            enabled = !replyState.isGenerating && !replyState.isSending,
+                            onClick = {
+                                showMenu = false
+                                if (replyState.activeDraftLogId > 0L) onRegenerateDraft() else onGenerateDraft()
+                            },
+                            modifier = Modifier.testTag("room_menu_generate_draft")
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_room_open_source)) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
@@ -441,6 +591,34 @@ fun ImportantChatRoomScreen(
                             modifier = Modifier.testTag("room_menu_delete")
                         )
                     }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = ambiguousMatches.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("room_contact_ambiguous_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.contacts_ambiguous_warning, ambiguousMatches.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
                 }
             }
         }
@@ -714,12 +892,14 @@ fun ImportantChatRoomScreen(
             }
         }
 
-        // Label ringkas saat draf tersimpan / draf AI otomatis ada di kolom ketik
+        // Label ringkas + tombol "Draf salah" & "Buat ulang" saat draf AI ada
         AnimatedVisibility(
-            visible = replyState.draftText.isNotBlank() &&
-                !replyState.isPolishPanelVisible &&
-                (!replyState.lastDraftMeta.isNullOrBlank() || replyState.isDraftAdminEdited)
+            visible = !replyState.isPolishPanelVisible &&
+                (replyState.activeDraftLogId > 0L ||
+                    (replyState.draftText.isNotBlank() &&
+                        (!replyState.lastDraftMeta.isNullOrBlank() || replyState.isDraftAdminEdited)))
         ) {
+            val isMarkedWrong = replyState.activeDraftStatus == com.example.model.DraftEvaluationStatus.SALAH
             Surface(
                 color = chatColors.composerBg,
                 modifier = Modifier
@@ -729,33 +909,61 @@ fun ImportantChatRoomScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AutoAwesome,
                         contentDescription = null,
-                        tint = chatColors.accent,
+                        tint = if (isMarkedWrong) MaterialTheme.colorScheme.error else chatColors.accent,
                         modifier = Modifier.size(14.dp)
                     )
-                    val labelText = if (replyState.isDraftAdminEdited) {
-                        stringResource(R.string.room_draft_edited_badge)
-                    } else {
-                        val meta = replyState.lastDraftMeta.orEmpty()
-                        if (meta.isNotBlank()) {
-                            "${stringResource(R.string.room_draft_ai_badge)} · $meta"
-                        } else {
-                            stringResource(R.string.room_draft_ai_badge)
+                    val labelText = when {
+                        isMarkedWrong -> stringResource(R.string.draft_log_marked_wrong_badge)
+                        replyState.isDraftAdminEdited -> stringResource(R.string.room_draft_edited_badge)
+                        else -> {
+                            val meta = replyState.lastDraftMeta.orEmpty()
+                            if (meta.isNotBlank()) {
+                                "${stringResource(R.string.room_draft_ai_badge)} · $meta"
+                            } else {
+                                stringResource(R.string.room_draft_ai_badge)
+                            }
                         }
                     }
                     Text(
                         text = labelText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = chatColors.metaText,
+                        color = if (isMarkedWrong) MaterialTheme.colorScheme.error else chatColors.metaText,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (replyState.activeDraftLogId > 0L) {
+                        TextButton(
+                            onClick = onMarkDraftWrong,
+                            enabled = !isMarkedWrong && !replyState.isSending,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("room_mark_draft_wrong_btn")
+                        ) {
+                            Text(
+                                text = if (isMarkedWrong) {
+                                    stringResource(R.string.draft_log_marked_wrong_badge)
+                                } else {
+                                    stringResource(R.string.draft_log_mark_wrong_btn)
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isMarkedWrong) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -772,19 +980,41 @@ fun ImportantChatRoomScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val aiButtonEnabled = !replyState.isGenerating &&
+                    !replyState.isSending &&
+                    (aiActionMode != RoomAiActionMode.SUGGEST || hasCustomerMessage)
+                val aiButtonLabel = when (aiActionMode) {
+                    RoomAiActionMode.SUGGEST -> stringResource(R.string.room_ai_suggest_label)
+                    RoomAiActionMode.REGENERATE -> stringResource(R.string.draft_log_regenerate_btn)
+                    RoomAiActionMode.POLISH -> stringResource(R.string.polish_button_label)
+                }
+                val aiButtonCd = when (aiActionMode) {
+                    RoomAiActionMode.SUGGEST -> stringResource(R.string.room_ai_suggest_cd)
+                    RoomAiActionMode.REGENERATE -> stringResource(R.string.room_ai_regenerate_cd)
+                    RoomAiActionMode.POLISH -> stringResource(R.string.polish_button_cd)
+                }
                 Surface(
-                    onClick = onStartPolishDraft,
-                    enabled = !replyState.isGenerating && !replyState.isSending,
+                    onClick = {
+                        when (aiActionMode) {
+                            RoomAiActionMode.SUGGEST -> onGenerateDraft()
+                            RoomAiActionMode.REGENERATE -> {
+                                if (replyState.activeDraftLogId > 0L) onRegenerateDraft() else onGenerateDraft()
+                            }
+                            RoomAiActionMode.POLISH -> onStartPolishDraft()
+                        }
+                    },
+                    enabled = aiButtonEnabled,
                     shape = RoundedCornerShape(24.dp),
-                    color = if (replyState.isPolishPanelVisible) {
+                    color = if (aiActionMode == RoomAiActionMode.POLISH && replyState.isPolishPanelVisible) {
                         chatColors.outgoingBubble
                     } else {
                         chatColors.composerInputBg
                     },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("room_polish_btn")
+                        .testTag("room_ai_action_btn")
                 ) {
+                    val contentAlpha = if (aiButtonEnabled || replyState.isGenerating) 1f else 0.45f
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -799,15 +1029,15 @@ fun ImportantChatRoomScreen(
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = stringResource(R.string.polish_button_cd),
-                                tint = chatColors.accent,
+                                contentDescription = aiButtonCd,
+                                tint = chatColors.accent.copy(alpha = contentAlpha),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Text(
-                            text = stringResource(R.string.polish_button_label),
+                            text = aiButtonLabel,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = chatColors.bubbleText,
+                            color = chatColors.bubbleText.copy(alpha = contentAlpha),
                             maxLines = 1
                         )
                     }

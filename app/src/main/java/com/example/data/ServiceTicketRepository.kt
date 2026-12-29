@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import com.example.model.AllowedContact
+import com.example.model.CustomerStatus
 import com.example.model.ServiceTicketDefaults
 import com.example.service.OwnerHandoffManager
 import kotlinx.coroutines.Dispatchers
@@ -32,12 +34,26 @@ data class ServiceTicketInfo(
     val trackingUrl: String = ""
 )
 
+data class TicketPhoneRecord(
+    val serviceId: String,
+    val statusLabel: String,
+    val isPickedUp: Boolean
+)
+
+data class ContactTicketStatusMatch(
+    val normalizedPhone: String,
+    val derivedStatus: CustomerStatus,
+    val signature: String,
+    val ticketCount: Int
+)
+
 data class ServiceTicketSnapshot(
     val fetchedAtMs: Long,
     val generatedAtMs: Long?,
     val generatedAtRaw: String,
     val ticketsById: Map<String, ServiceTicketInfo>,
-    val sourceUrl: String = ""
+    val sourceUrl: String = "",
+    val ticketsByPhone: Map<String, List<TicketPhoneRecord>> = emptyMap()
 )
 
 sealed interface TicketLookupResult {
@@ -460,6 +476,82 @@ class ServiceTicketRepository(
                 }
             )
         }
+
+    /**
+     * Mengembalikan snapshot cache lokal jika tersedia dan belum kedaluwarsa (>24 jam).
+     * Dipakai untuk pencocokan status pelanggan Kontak BalasAI tanpa request jaringan tambahan.
+     */
+    fun getCachedSnapshotIfFreshEnough(): ServiceTicketSnapshot? {
+        val now = clock()
+        val snapshot = synchronized(cacheLock) {
+            memoryCache ?: readDiskCache()?.also { memoryCache = it }
+        } ?: return null
+        val generatedAtMs = snapshot.generatedAtMs ?: return null
+        if ((now - generatedAtMs) > STALE_AFTER_MS) return null
+        return snapshot
+    }
+
+    /**
+     * Memperbarui cache tiket (memakai TTL 10 menit yang sama) bila fitur aktif.
+     */
+    suspend fun refreshSnapshotIfEnabled(
+        enabled: Boolean,
+        rawBaseUrl: String
+    ): ServiceTicketSnapshot? = withContext(Dispatchers.IO) {
+        if (!enabled) return@withContext null
+        val normalizedBaseUrl = validateAndNormalizeBaseUrl(rawBaseUrl).getOrNull() ?: return@withContext null
+        val ticketsUrl = ticketsUrlFor(normalizedBaseUrl)
+        val now = clock()
+        val snapshot = mutex.withLock {
+            val freshCached = resolveFreshCacheLocked(now, ticketsUrl)
+            if (freshCached != null) {
+                Result.success(freshCached)
+            } else {
+                fetchAndCacheWithRetryLocked(now, ticketsUrl)
+            }
+        }.getOrNull() ?: return@withContext null
+        val generatedAtMs = snapshot.generatedAtMs ?: return@withContext null
+        if ((now - generatedAtMs) > STALE_AFTER_MS) return@withContext null
+        snapshot
+    }
+
+    /**
+     * Mencocokkan status pelanggan Kontak BalasAI HANYA lewat nomor WA yang cocok pasti
+     * dengan data tiket. Tidak pernah menebak dari nama atau isi chat.
+     */
+    fun matchContactStatuses(
+        contacts: List<AllowedContact>,
+        snapshot: ServiceTicketSnapshot? = getCachedSnapshotIfFreshEnough()
+    ): Map<String, ContactTicketStatusMatch> {
+        if (snapshot == null || snapshot.ticketsByPhone.isEmpty() || contacts.isEmpty()) {
+            return emptyMap()
+        }
+        val phoneCounts = contacts
+            .map { AllowedContactHelper.normalizePhoneOnly(it.effectiveWaNumber) }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+
+        val matches = LinkedHashMap<String, ContactTicketStatusMatch>()
+        for (contact in contacts) {
+            val normPhone = AllowedContactHelper.normalizePhoneOnly(contact.effectiveWaNumber)
+            if (normPhone.isEmpty()) continue
+            if ((phoneCounts[normPhone] ?: 0) != 1) continue
+            val tickets = snapshot.ticketsByPhone[normPhone].orEmpty()
+            if (tickets.isEmpty()) continue
+            val (derivedStatus, signature) = deriveCustomerStatusForTickets(tickets)
+            val key = contact.effectiveKey
+            if (key.isNotBlank()) {
+                matches[key] = ContactTicketStatusMatch(
+                    normalizedPhone = normPhone,
+                    derivedStatus = derivedStatus,
+                    signature = signature,
+                    ticketCount = tickets.size
+                )
+            }
+        }
+        return matches
+    }
 
     private fun resolveFreshCacheLocked(nowMs: Long, expectedTicketsUrl: String): ServiceTicketSnapshot? {
         synchronized(cacheLock) {
@@ -937,6 +1029,7 @@ class ServiceTicketRepository(
                     ?: return Result.failure(IllegalStateException("Daftar tiket tidak ditemukan"))
 
                 val map = LinkedHashMap<String, ServiceTicketInfo>(ticketsArray.length())
+                val phoneIndex = LinkedHashMap<String, MutableList<TicketPhoneRecord>>()
                 for (i in 0 until ticketsArray.length()) {
                     val item = ticketsArray.optJSONObject(i) ?: continue
                     val serviceId = item.optString("serviceId").trim()
@@ -983,7 +1076,7 @@ class ServiceTicketRepository(
                     )
                     val updatedAt = formatDateOrRaw(updatedAtRaw, localTimeZone)
 
-                    // Simpan HANYA 4 data status + serviceId (tanpa nama, nomor HP, alamat, dll.)
+                    // Simpan HANYA 4 data status + serviceId di ServiceTicketInfo (tanpa nama, nomor HP, alamat, dll.)
                     map[serviceId] = ServiceTicketInfo(
                         serviceId = serviceId,
                         deviceType = deviceType.ifBlank { "-" },
@@ -991,6 +1084,38 @@ class ServiceTicketRepository(
                         estimate = estimate.ifBlank { "-" },
                         updatedAt = updatedAt.ifBlank { "-" }
                     )
+
+                    // Indeks terpisah khusus pencocokan nomor WA lokal Kontak BalasAI (tidak pernah masuk ke prompt AI)
+                    val rawPhone = firstNonBlank(
+                        item.optString("phone"),
+                        item.optString("phoneNumber"),
+                        item.optString("waNumber"),
+                        item.optString("whatsapp"),
+                        item.optString("noWa"),
+                        item.optString("noHp"),
+                        item.optString("nomorWa"),
+                        item.optString("nomorHp"),
+                        item.optString("customerPhone"),
+                        item.optString("contactPhone"),
+                        item.optString("telp"),
+                        item.optString("telepon")
+                    )
+                    val normalizedPhone = AllowedContactHelper.normalizePhoneOnly(rawPhone)
+                    if (normalizedPhone.isNotEmpty()) {
+                        val explicitPickedUp = readOptionalBoolean(
+                            item,
+                            "isPickedUp",
+                            "pickedUp",
+                            "sudahDiambil",
+                            "diambil"
+                        )
+                        val record = TicketPhoneRecord(
+                            serviceId = serviceId,
+                            statusLabel = statusLabel.ifBlank { "-" },
+                            isPickedUp = isTicketPickedUp(statusLabel, explicitPickedUp)
+                        )
+                        phoneIndex.getOrPut(normalizedPhone) { mutableListOf() }.add(record)
+                    }
                 }
 
                 Result.success(
@@ -999,12 +1124,87 @@ class ServiceTicketRepository(
                         generatedAtMs = generatedAtMs,
                         generatedAtRaw = generatedAtRaw,
                         ticketsById = map,
-                        sourceUrl = sourceUrl
+                        sourceUrl = sourceUrl,
+                        ticketsByPhone = phoneIndex
                     )
                 )
             } catch (e: Exception) {
                 Result.failure(IllegalStateException("Format tickets.json tidak valid: ${e.message ?: "error"}"))
             }
+        }
+
+        private fun readOptionalBoolean(obj: JSONObject, vararg keys: String): Boolean? {
+            for (key in keys) {
+                if (obj.has(key) && !obj.isNull(key)) {
+                    val value = obj.opt(key)
+                    if (value is Boolean) return value
+                    if (value is String) {
+                        when (value.trim().lowercase(Locale.ROOT)) {
+                            "true", "1", "ya", "yes" -> return true
+                            "false", "0", "tidak", "no" -> return false
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        /**
+         * Menentukan apakah unit tiket sudah diambil pelanggan.
+         * Status seperti "Selesai", "Siap Diambil", atau "Bisa Diambil" dianggap BELUM diambil
+         * sehingga status pelanggan tetap "Servis Aktif".
+         */
+        fun isTicketPickedUp(statusLabel: String, explicitPickedUp: Boolean? = null): Boolean {
+            if (explicitPickedUp != null) return explicitPickedUp
+            val norm = statusLabel.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+            if (norm.isEmpty() || norm == "-") return false
+
+            val notYetPickedPhrases = listOf(
+                "belum diambil",
+                "blm diambil",
+                "siap diambil",
+                "bisa diambil",
+                "boleh diambil",
+                "menunggu pengambilan",
+                "menunggu diambil",
+                "belum ambil",
+                "not picked"
+            )
+            if (notYetPickedPhrases.any { norm.contains(it) }) return false
+
+            val pickedOrClosedPhrases = listOf(
+                "sudah diambil",
+                "telah diambil",
+                "selesai diambil",
+                "selesai & diambil",
+                "picked up",
+                "garansi",
+                "warranty",
+                "closed",
+                "batal diambil"
+            )
+            if (pickedOrClosedPhrases.any { norm.contains(it) }) return true
+
+            return norm == "diambil" || (norm.contains("diambil") && !norm.contains("siap") && !norm.contains("bisa") && !norm.contains("boleh"))
+        }
+
+        /**
+         * Menurunkan status pelanggan Kontak BalasAI dari daftar tiket milik nomor WA yang sama.
+         * Jika ada beberapa tiket dan salah satunya belum diambil -> Servis Aktif.
+         */
+        fun deriveCustomerStatusForTickets(tickets: List<TicketPhoneRecord>): Pair<CustomerStatus, String> {
+            val status = if (tickets.any { !it.isPickedUp }) {
+                CustomerStatus.SERVIS_AKTIF
+            } else {
+                CustomerStatus.SELESAI_GARANSI
+            }
+            val details = tickets
+                .sortedBy { it.serviceId }
+                .joinToString(",") { ticket ->
+                    val labelNorm = ticket.statusLabel.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+                    "${ticket.serviceId}:$labelNorm:${if (ticket.isPickedUp) 1 else 0}"
+                }
+            return status to "${status.id}|$details"
         }
 
         fun parseTimestampMs(rawString: String, rawNumeric: Long = 0L): Long? {

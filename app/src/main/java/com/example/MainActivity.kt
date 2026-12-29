@@ -213,11 +213,13 @@ private fun BalasAiApp(
     val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
     val pausedSenderKeys by viewModel.pausedSenderKeys.collectAsStateWithLifecycle()
     val chatListFilter by viewModel.chatListFilter.collectAsStateWithLifecycle()
+    val chatCustomerStatusFilter by viewModel.chatCustomerStatusFilter.collectAsStateWithLifecycle()
     val importantSearchQuery by viewModel.importantSearchQuery.collectAsStateWithLifecycle()
     val activeRoomThread by viewModel.activeRoomThread.collectAsStateWithLifecycle()
     val activeRoomMessages by viewModel.activeRoomMessages.collectAsStateWithLifecycle()
     val pendingOpenImportantChatId by viewModel.pendingOpenImportantChatId.collectAsStateWithLifecycle()
     val manualReplyState by viewModel.manualReplyState.collectAsStateWithLifecycle()
+    val newChatPolishState by viewModel.newChatPolishState.collectAsStateWithLifecycle()
     val activeQueue by viewModel.activeQueue.collectAsStateWithLifecycle()
     val todayStats by viewModel.todayStats.collectAsStateWithLifecycle()
     val logFilter by viewModel.logFilter.collectAsStateWithLifecycle()
@@ -239,10 +241,14 @@ private fun BalasAiApp(
     val diagnosticEvents by viewModel.diagnosticEvents.collectAsStateWithLifecycle()
     val diagnosticCounters by viewModel.diagnosticCounters.collectAsStateWithLifecycle()
     val incomingRecordCount by viewModel.incomingRecordCount.collectAsStateWithLifecycle()
+    val filteredDraftEvalLogs by viewModel.filteredDraftEvaluationLogs.collectAsStateWithLifecycle()
+    val draftEvalStats by viewModel.draftEvaluationStats.collectAsStateWithLifecycle()
+    val draftEvalFilter by viewModel.draftEvaluationFilter.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(NavTab.STATUS) }
     var showSimulator by rememberSaveable { mutableStateOf(false) }
+    var showDraftLog by rememberSaveable { mutableStateOf(false) }
     var askedExactAlarm by rememberSaveable { mutableStateOf(false) }
     var askedBatteryOpt by rememberSaveable { mutableStateOf(false) }
     val currentSettings by rememberUpdatedState(settings)
@@ -322,7 +328,7 @@ private fun BalasAiApp(
         CustomRulesManager.hasAnyActiveRules(settings, githubManifest)
     }
 
-    BackHandler(enabled = currentTab != NavTab.STATUS && !isInImportantRoom) {
+    BackHandler(enabled = currentTab != NavTab.STATUS && !isInImportantRoom && !showDraftLog) {
         currentTab = NavTab.STATUS
     }
 
@@ -350,7 +356,7 @@ private fun BalasAiApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.statusBars,
                 bottomBar = {
-                    if (!useRail && !isInImportantRoom) {
+                    if (!useRail && !isInImportantRoom && !showDraftLog) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
                             windowInsets = WindowInsets.navigationBars
@@ -380,7 +386,7 @@ private fun BalasAiApp(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useRail && !isInImportantRoom) {
+                    if (useRail && !isInImportantRoom && !showDraftLog) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.surface,
                             modifier = Modifier
@@ -412,7 +418,20 @@ private fun BalasAiApp(
                             .fillMaxHeight(),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        AnimatedContent(
+                        if (showDraftLog) {
+                            com.example.ui.screens.DraftLogScreen(
+                                logs = filteredDraftEvalLogs,
+                                stats = draftEvalStats,
+                                selectedFilter = draftEvalFilter,
+                                onSelectFilter = viewModel::setDraftEvaluationFilter,
+                                onExportCsv = { viewModel.exportDraftEvaluationCsv(context) },
+                                onClearAll = viewModel::clearDraftEvaluationLogs,
+                                onBack = { showDraftLog = false },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 680.dp)
+                            )
+                        } else AnimatedContent(
                             targetState = currentTab,
                             transitionSpec = {
                                 fadeIn(animationSpec = tween(180)) togetherWith
@@ -446,7 +465,8 @@ private fun BalasAiApp(
                                         viewModel.showInfoToast(context.getString(R.string.diag_copied_toast))
                                     },
                                     onOpenSettings = { currentTab = NavTab.SETTINGS },
-                                    onOpenSimulator = { showSimulator = true }
+                                    onOpenSimulator = { showSimulator = true },
+                                    onDismissFullAutoGuardInfo = viewModel::dismissFullAutoGuardInfo
                                 )
 
                                 NavTab.IMPORTANT -> ImportantChatScreen(
@@ -460,12 +480,15 @@ private fun BalasAiApp(
                                     unreadChatsCount = unreadChatCount,
                                     pausedSenderKeys = pausedSenderKeys,
                                     selectedFilter = chatListFilter,
+                                    selectedCustomerStatusFilter = chatCustomerStatusFilter,
                                     searchQuery = importantSearchQuery,
                                     activeRoomThread = activeRoomThread,
                                     activeRoomMessages = activeRoomMessages,
                                     manualReplyState = manualReplyState,
                                     pendingOpenChatId = pendingOpenImportantChatId,
                                     onSelectFilter = viewModel::setChatListFilter,
+                                    onSelectCustomerStatusFilter = viewModel::setChatCustomerStatusFilter,
+                                    onUpdateContactCustomerStatus = viewModel::updateContactCustomerStatus,
                                     onSearchChange = viewModel::setImportantSearchQuery,
                                     onOpenRoom = viewModel::openImportantRoom,
                                     onOpenRoomByChatId = viewModel::openImportantRoomByChatId,
@@ -474,7 +497,9 @@ private fun BalasAiApp(
                                     onManualReplyIntentChange = viewModel::updateManualReplyIntent,
                                     onSelectManualReplyStyle = viewModel::selectManualReplyStyle,
                                     onManualReplyDraftChange = viewModel::updateManualReplyDraft,
-                                    onGenerateManualReplyDraft = viewModel::generateManualReplyDraft,
+                                    onGenerateManualReplyDraft = { viewModel.generateManualReplyDraft(isRegenerate = false) },
+                                    onRegenerateManualReplyDraft = { viewModel.generateManualReplyDraft(isRegenerate = true) },
+                                    onMarkDraftWrong = viewModel::markActiveDraftWrong,
                                     onStartPolishDraft = viewModel::startPolishDraft,
                                     onSelectPolishGreeting = viewModel::selectPolishGreeting,
                                     onSelectPolishSalutation = viewModel::selectPolishSalutation,
@@ -493,7 +518,18 @@ private fun BalasAiApp(
                                     replyTemplateGroups = replyTemplateState.groups,
                                     onAddAllowedContact = viewModel::addAllowedContact,
                                     onUpdateAllowedContact = viewModel::updateAllowedContact,
-                                    onRemoveAllowedContact = viewModel::removeAllowedContact
+                                    onRemoveAllowedContact = viewModel::removeAllowedContact,
+                                    onSaveContact = viewModel::saveContact,
+                                    onRemoveContactByKey = viewModel::removeContactByKey,
+                                    isAiConfigured = settings.isConfigured,
+                                    newChatPolishState = newChatPolishState,
+                                    onStartNewChatPolish = viewModel::startNewChatPolish,
+                                    onSelectNewChatPolishGreeting = viewModel::selectNewChatPolishGreeting,
+                                    onSelectNewChatPolishSalutation = viewModel::selectNewChatPolishSalutation,
+                                    onApplyNewChatPolishDraft = viewModel::applyNewChatPolishDraft,
+                                    onRetryNewChatPolishDraft = viewModel::retryNewChatPolish,
+                                    onCancelNewChatPolishDraft = viewModel::cancelNewChatPolish,
+                                    onResetNewChatPolish = viewModel::resetNewChatPolish
                                 )
 
                                 NavTab.HISTORY -> HistoryScreen(
@@ -509,7 +545,10 @@ private fun BalasAiApp(
                                     onClearAll = viewModel::clearAllLogs,
                                     allowedContacts = settings.allowedContacts,
                                     onAddAllowedContact = viewModel::addAllowedContact,
-                                    onOpenAndPaste = onOpenAndPasteFailedReply
+                                    onSaveContact = viewModel::saveContact,
+                                    onOpenAndPaste = onOpenAndPasteFailedReply,
+                                    draftEvaluationCount = draftEvalStats.total,
+                                    onOpenDraftLogs = { showDraftLog = true }
                                 )
 
                                 NavTab.SETTINGS -> SettingsScreen(
@@ -545,6 +584,13 @@ private fun BalasAiApp(
                                     onSetExcludedContacts = viewModel::setExcludedContacts,
                                     onSetReplyMode = viewModel::setReplyMode,
                                     onToggleAutoDraftInManualMode = viewModel::setAutoDraftInManualMode,
+                                    onSelectCustomReplyProfile = viewModel::selectCustomReplyProfile,
+                                    onCreateCustomReplyProfile = viewModel::createCustomReplyProfile,
+                                    onUpdateCustomReplyProfile = viewModel::updateCustomReplyProfile,
+                                    onDeleteCustomReplyProfile = viewModel::deleteCustomReplyProfile,
+                                    onDismissFullAutoGuardInfo = viewModel::dismissFullAutoGuardInfo,
+                                    draftEvaluationCount = draftEvalStats.total,
+                                    onOpenDraftLogs = { showDraftLog = true },
                                     onToggleWaPersonal = viewModel::setWaPersonalEnabled,
                                     onToggleWaBusiness = viewModel::setWaBusinessEnabled,
                                     onClearAllLogs = viewModel::clearAllLogs,
@@ -580,6 +626,10 @@ private fun BalasAiApp(
                                     onAddAllowedContact = viewModel::addAllowedContact,
                                     onUpdateAllowedContact = viewModel::updateAllowedContact,
                                     onRemoveAllowedContact = viewModel::removeAllowedContact,
+                                    onSaveContact = viewModel::saveContact,
+                                    onRemoveContactByKey = viewModel::removeContactByKey,
+                                    onExportContactsBackup = viewModel::exportContactsBackup,
+                                    onImportContactsBackupUri = viewModel::importContactsBackupUri,
                                     incomingRecordCount = incomingRecordCount,
                                     onToggleRecordIncoming = viewModel::setRecordIncomingEnabled,
                                     onExportIncomingRecords = viewModel::exportIncomingRecords,

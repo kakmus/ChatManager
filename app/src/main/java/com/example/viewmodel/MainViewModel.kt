@@ -10,7 +10,10 @@ import com.example.BalasAiApplication
 import com.example.R
 import com.example.data.AiProviderDetector
 import com.example.data.AllowedContactHelper
+import com.example.data.ContactMatchResult
 import com.example.data.CustomRulesManager
+import com.example.data.DraftEvaluationLogEntity
+import com.example.data.DraftEvaluationStats
 import com.example.data.ImportantChatEntity
 import com.example.data.ImportantChatMessageEntity
 import com.example.data.ImportantChatRepository
@@ -21,14 +24,21 @@ import com.example.data.ServiceTicketDecision
 import com.example.data.ServiceTicketRepository
 import com.example.model.AiModelOption
 import com.example.model.AiProvider
+import com.example.model.AllowedContact
 import com.example.model.AppSettings
 import com.example.model.ChatMessageOrigin
+import com.example.model.CustomerStatus
+import com.example.model.CustomReplyProfile
+import com.example.model.DraftEvaluationSource
+import com.example.model.DraftEvaluationStatus
 import com.example.model.GitHubSourceCategory
 import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
 import com.example.model.ImportantCategory
 import com.example.model.ImportantChatStatus
 import com.example.model.LogStatus
+import com.example.model.MessageKind
+import com.example.model.ReplyActionType
 import com.example.model.ReplyLength
 import com.example.model.ReplyMode
 import com.example.model.ReplyTemplateGroupValidationResult
@@ -67,6 +77,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
 
 data class TodayStats(
@@ -143,7 +154,9 @@ data class ManualReplyUiState(
     val polishPreviewDraft: String? = null,
     val isPolishPanelVisible: Boolean = false,
     val polishErrorMessage: String? = null,
-    val isDraftAdminEdited: Boolean = false
+    val isDraftAdminEdited: Boolean = false,
+    val activeDraftLogId: Long = 0L,
+    val activeDraftStatus: DraftEvaluationStatus? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -152,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = container.preferencesRepository
     private val logRepo = container.replyLogRepository
     private val importantChatRepo = container.importantChatRepository
+    private val draftEvalRepo = container.draftEvaluationRepository
     private val aiClient = container.aiApiClient
     private val gitHubRepo = container.gitHubSourceRepository
     private val replyTemplateRepo = container.replyTemplateRepository
@@ -235,6 +249,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _chatListFilter = MutableStateFlow(ChatListFilter.ALL)
     val chatListFilter: StateFlow<ChatListFilter> = _chatListFilter.asStateFlow()
 
+    private val _chatCustomerStatusFilter = MutableStateFlow<CustomerStatus?>(null)
+    val chatCustomerStatusFilter: StateFlow<CustomerStatus?> = _chatCustomerStatusFilter.asStateFlow()
+
     val unreadChatCount: StateFlow<Int> = importantChatThreads
         .map { threads -> countUnreadNonGroupChats(threads) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -251,14 +268,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val filteredImportantThreads: StateFlow<List<ImportantChatThread>> = combine(
         importantChatThreads,
         _chatListFilter,
+        _chatCustomerStatusFilter,
         _importantSearchQuery,
         settings
-    ) { threads, listFilter, query, currentSettings ->
+    ) { threads, listFilter, customerStatusFilter, query, currentSettings ->
         filterThreadsForChatList(
             threads = threads,
             listFilter = listFilter,
             query = query,
-            allowedContacts = currentSettings.allowedContacts
+            allowedContacts = currentSettings.allowedContacts,
+            customerStatusFilter = customerStatusFilter
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -326,11 +345,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    val draftEvaluationLogs: StateFlow<List<DraftEvaluationLogEntity>> = draftEvalRepo.allLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _draftEvaluationFilter = MutableStateFlow<DraftEvaluationStatus?>(null)
+    val draftEvaluationFilter: StateFlow<DraftEvaluationStatus?> = _draftEvaluationFilter.asStateFlow()
+
+    val draftEvaluationStats: StateFlow<DraftEvaluationStats> = draftEvaluationLogs
+        .map { com.example.data.DraftEvaluationRepository.computeStats(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DraftEvaluationStats())
+
+    val filteredDraftEvaluationLogs: StateFlow<List<DraftEvaluationLogEntity>> = combine(
+        draftEvaluationLogs,
+        _draftEvaluationFilter
+    ) { logs, filter ->
+        if (filter == null) logs
+        else logs.filter { DraftEvaluationStatus.fromName(it.status) == filter }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _manualReplyState = MutableStateFlow(ManualReplyUiState())
     val manualReplyState: StateFlow<ManualReplyUiState> = _manualReplyState.asStateFlow()
     private var manualDraftJob: Job? = null
     private var saveDraftJob: Job? = null
     private var draftLocalRevision: Long = 0L
+
+    private val _newChatPolishState = MutableStateFlow(ManualReplyUiState())
+    val newChatPolishState: StateFlow<ManualReplyUiState> = _newChatPolishState.asStateFlow()
+    private var newChatPolishJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -343,8 +384,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = chats.firstOrNull { it.id == openChat.id } ?: return@collect
                 if (!updated.draftIsAdminEdited &&
                     updated.draftText.isNotBlank() &&
-                    updated.draftText != state.draftText
+                    (updated.draftText != state.draftText || updated.activeDraftLogId != state.activeDraftLogId)
                 ) {
+                    val evalStatus = if (updated.activeDraftLogId > 0L) {
+                        withContext(Dispatchers.IO) {
+                            draftEvalRepo.getById(updated.activeDraftLogId)?.let {
+                                DraftEvaluationStatus.fromName(it.status)
+                            }
+                        }
+                    } else {
+                        null
+                    }
                     _manualReplyState.update { current ->
                         if (current.chat?.id != updated.id ||
                             current.isDraftAdminEdited ||
@@ -361,7 +411,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 lastDraftModelId = updated.draftModelId,
                                 lastDraftLatencyMs = updated.draftLatencyMs,
                                 usedBackup = updated.draftUsedBackup,
-                                isDraftAdminEdited = false
+                                isDraftAdminEdited = false,
+                                activeDraftLogId = updated.activeDraftLogId,
+                                activeDraftStatus = evalStatus
                             )
                         }
                     }
@@ -388,6 +440,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         container.syncForegroundServiceState()
+        syncContactStatusesFromTickets()
     }
 
     fun refreshNotificationAccessStatus() = refreshSystemStatuses()
@@ -1035,6 +1088,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = getApplication<Application>().getString(R.string.allowed_removed_toast)
     }
 
+    fun saveContact(contact: AllowedContact, editingExistingKey: String? = null): Result<AllowedContact> {
+        // Saat admin menyimpan pilihan status secara manual, simpan signature tiket saat ini
+        // agar sinkronisasi otomatis tidak menimpa pilihan admin sampai status tiket berubah lagi.
+        val currentTicketSignature = currentTicketSignatureForPhone(contact.effectiveWaNumber)
+        val contactWithSig = if (currentTicketSignature.isNotBlank()) {
+            contact.copy(lastSyncedTicketSignature = currentTicketSignature)
+        } else {
+            contact
+        }
+        val result = prefsRepo.saveContact(contactWithSig, editingExistingKey)
+        result.onSuccess {
+            _toastMessage.value = getApplication<Application>().getString(
+                if (editingExistingKey.isNullOrBlank()) R.string.contacts_saved_toast
+                else R.string.contacts_updated_toast
+            )
+        }
+        return result
+    }
+
+    fun updateContactCustomerStatus(contactKey: String, newStatus: CustomerStatus) {
+        val target = settings.value.allowedContacts.firstOrNull {
+            (it.id.isNotBlank() && it.id == contactKey) ||
+                it.effectiveKey == contactKey ||
+                AllowedContactHelper.normalizeIdentifier(it.identifier) ==
+                AllowedContactHelper.normalizeIdentifier(contactKey)
+        } ?: return
+        val currentTicketSignature = currentTicketSignatureForPhone(target.effectiveWaNumber)
+            .takeIf { it.isNotBlank() }
+        if (prefsRepo.updateContactCustomerStatus(contactKey, newStatus, currentTicketSignature)) {
+            _toastMessage.value = getApplication<Application>().getString(
+                R.string.contacts_customer_status_updated_toast,
+                newStatus.label
+            )
+        }
+    }
+
+    fun syncContactStatusesFromTickets() {
+        val current = settings.value
+        if (!current.serviceTicketEnabled || current.allowedContacts.isEmpty()) return
+        viewModelScope.launch {
+            val snapshot = container.serviceTicketRepository.refreshSnapshotIfEnabled(
+                enabled = current.serviceTicketEnabled,
+                rawBaseUrl = current.serviceTicketBaseUrl
+            ) ?: return@launch
+            val matches = container.serviceTicketRepository.matchContactStatuses(
+                contacts = settings.value.allowedContacts,
+                snapshot = snapshot
+            )
+            if (matches.isNotEmpty()) {
+                prefsRepo.applyTicketStatusSync(matches)
+            }
+        }
+    }
+
+    private fun currentTicketSignatureForPhone(rawPhone: String): String {
+        val normPhone = AllowedContactHelper.normalizePhoneOnly(rawPhone)
+        if (normPhone.isEmpty()) return ""
+        val snapshot = container.serviceTicketRepository.getCachedSnapshotIfFreshEnough() ?: return ""
+        val tickets = snapshot.ticketsByPhone[normPhone].orEmpty()
+        if (tickets.isEmpty()) return ""
+        return ServiceTicketRepository.deriveCustomerStatusForTickets(tickets).second
+    }
+
+    fun removeContactByKey(contactKey: String) {
+        prefsRepo.removeContactByKey(contactKey)
+        _toastMessage.value = getApplication<Application>().getString(R.string.contacts_deleted_toast)
+    }
+
+    fun exportContactsBackup(context: Context) {
+        val app = getApplication<Application>()
+        if (settings.value.allowedContacts.isEmpty()) {
+            _toastMessage.value = app.getString(R.string.contacts_export_empty_toast)
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val json = prefsRepo.exportContactsBackupJson()
+                val exportDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                val file = File(exportDir, "kontak_balasai_backup_${System.currentTimeMillis()}.json")
+                file.writeText(json, Charsets.UTF_8)
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TITLE, file.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(
+                    shareIntent,
+                    app.getString(R.string.contacts_export_share_title)
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }.onFailure { err ->
+                _toastMessage.value = app.getString(
+                    R.string.contacts_export_failed_toast,
+                    err.message ?: err.javaClass.simpleName
+                )
+            }
+        }
+    }
+
+    fun importContactsBackupUri(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: throw IllegalStateException("Tidak dapat membaca file.")
+                }
+                prefsRepo.importContactsBackupJson(raw).getOrThrow()
+            }.onSuccess { (merge, skipped) ->
+                _toastMessage.value = if (skipped > 0) {
+                    app.getString(
+                        R.string.contacts_import_success_skipped_toast,
+                        merge.addedCount,
+                        merge.updatedCount,
+                        skipped
+                    )
+                } else {
+                    app.getString(
+                        R.string.contacts_import_success_toast,
+                        merge.addedCount,
+                        merge.updatedCount
+                    )
+                }
+                syncContactStatusesFromTickets()
+            }.onFailure { err ->
+                _toastMessage.value = app.getString(
+                    R.string.contacts_import_failed_toast,
+                    err.message ?: err.javaClass.simpleName
+                )
+            }
+        }
+    }
+
     fun setRecordIncomingEnabled(enabled: Boolean) {
         prefsRepo.setRecordIncomingEnabled(enabled)
         if (enabled) {
@@ -1096,28 +1287,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = settings.value.replyMode
         if (current == mode) return
         prefsRepo.setReplyMode(mode)
-        if (mode == ReplyMode.MANUAL) {
+        val activeLabel = settings.value.activeModeDisplayLabel
+        viewModelScope.launch {
+            val cancelledCount = container.cancelAllPendingReplies(
+                "Dibatalkan karena beralih ke mode $activeLabel."
+            )
+            container.diagnosticsTracker.record(
+                DiagnosticStage.FGS,
+                "Mode Balasan diubah ke $activeLabel ($cancelledCount antrean dibatalkan)"
+            )
+            _toastMessage.value = if (cancelledCount > 0) {
+                "Mode $activeLabel aktif. $cancelledCount antrean dibatalkan."
+            } else {
+                "Mode $activeLabel aktif."
+            }
+        }
+    }
+
+    fun selectCustomReplyProfile(profileId: String) {
+        val currentActiveId = settings.value.activeCustomReplyProfileId
+        val targetProfile = settings.value.customReplyProfiles.firstOrNull { it.id == profileId } ?: return
+        if (currentActiveId == profileId) return
+        if (!prefsRepo.selectCustomReplyProfile(profileId)) return
+        viewModelScope.launch {
+            val cancelledCount = container.cancelAllPendingReplies(
+                "Dibatalkan karena beralih ke setelan Custom \"${targetProfile.name}\"."
+            )
+            container.diagnosticsTracker.record(
+                DiagnosticStage.FGS,
+                "Setelan Custom diubah ke ${targetProfile.name} ($cancelledCount antrean dibatalkan)"
+            )
+            _toastMessage.value = if (cancelledCount > 0) {
+                "Setelan \"${targetProfile.name}\" aktif. $cancelledCount antrean dibatalkan."
+            } else {
+                "Setelan \"${targetProfile.name}\" aktif."
+            }
+        }
+    }
+
+    fun createCustomReplyProfile(name: String, rules: Map<MessageKind, ReplyActionType>): CustomReplyProfile? {
+        val created = prefsRepo.createCustomReplyProfile(name, rules)
+        if (created != null) {
             viewModelScope.launch {
                 val cancelledCount = container.cancelAllPendingReplies(
-                    "Dibatalkan karena beralih ke Mode Manual."
+                    "Dibatalkan karena membuat dan mengaktifkan setelan Custom \"${created.name}\"."
                 )
                 container.diagnosticsTracker.record(
                     DiagnosticStage.FGS,
-                    "Mode Balasan diubah ke MANUAL ($cancelledCount antrean dibatalkan)"
+                    "Setelan Custom baru dibuat: ${created.name} ($cancelledCount antrean dibatalkan)"
                 )
-                _toastMessage.value = if (cancelledCount > 0) {
-                    "Mode Manual aktif. $cancelledCount antrean dibatalkan."
-                } else {
-                    "Mode Manual aktif. Pesan masuk akan tampil di Chat Penting."
-                }
             }
-        } else {
-            container.diagnosticsTracker.record(
-                DiagnosticStage.FGS,
-                "Mode Balasan diubah ke OTOMATIS (hanya untuk pesan baru berikutnya)"
-            )
-            _toastMessage.value = "Mode Otomatis aktif untuk pesan baru berikutnya."
+            _toastMessage.value = "Setelan \"${created.name}\" disimpan."
         }
+        return created
+    }
+
+    fun updateCustomReplyProfile(
+        profileId: String,
+        newName: String? = null,
+        rules: Map<MessageKind, ReplyActionType>? = null
+    ): Boolean {
+        val ok = prefsRepo.updateCustomReplyProfile(profileId, newName, rules)
+        if (ok) {
+            val updated = settings.value.customReplyProfiles.firstOrNull { it.id == profileId }
+            val nameLabel = updated?.name ?: "Custom"
+            if (settings.value.activeCustomReplyProfileId == profileId && settings.value.replyMode == ReplyMode.CUSTOM) {
+                viewModelScope.launch {
+                    val cancelledCount = container.cancelAllPendingReplies(
+                        "Dibatalkan karena setelan Custom \"$nameLabel\" diperbarui."
+                    )
+                    container.diagnosticsTracker.record(
+                        DiagnosticStage.FGS,
+                        "Setelan Custom diperbarui: $nameLabel ($cancelledCount antrean dibatalkan)"
+                    )
+                    _toastMessage.value = if (cancelledCount > 0) {
+                        "Setelan \"$nameLabel\" diperbarui. $cancelledCount antrean dibatalkan."
+                    } else {
+                        "Setelan \"$nameLabel\" diperbarui."
+                    }
+                }
+            } else {
+                _toastMessage.value = "Setelan \"$nameLabel\" diperbarui."
+            }
+        }
+        return ok
+    }
+
+    fun deleteCustomReplyProfile(profileId: String): Boolean {
+        val ok = prefsRepo.deleteCustomReplyProfile(profileId)
+        if (ok) {
+            _toastMessage.value = "Setelan Custom dihapus."
+        }
+        return ok
+    }
+
+    fun dismissFullAutoGuardInfo() {
+        prefsRepo.dismissFullAutoGuardInfo()
     }
 
     fun setAutoDraftInManualMode(enabled: Boolean) {
@@ -1201,6 +1466,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         warningMessage = warning,
                         isSuccess = true
                     )
+                    syncContactStatusesFromTickets()
                 }
 
                 is ServiceTicketConnectionTestResult.Error -> {
@@ -1216,6 +1482,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setChatListFilter(filter: ChatListFilter) {
         _chatListFilter.value = filter
+    }
+
+    fun setChatCustomerStatusFilter(status: CustomerStatus?) {
+        _chatCustomerStatusFilter.value = status
     }
 
     fun setImportantStatusFilter(status: ImportantChatStatus?) {
@@ -1342,6 +1612,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hasAction = container.replyActionStore.hasAction(chat.packageName, chat.senderName)
         val phone = container.replyActionStore.getPhoneNumber(chat.packageName, chat.senderName)
         val greetingPref = prefsRepo.getChatGreetingPref(chat.senderKey)
+        val matchedContact = AllowedContactHelper.findMatch(
+            identifier = chat.senderName,
+            allowedContacts = settings.value.allowedContacts,
+            phoneNumber = phone
+        )
+        val resolvedSalutation = matchedContact?.salutation ?: greetingPref.salutation
         _manualReplyState.value = ManualReplyUiState(
             chat = chat,
             isLoadingHistory = true,
@@ -1354,8 +1630,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastDraftLatencyMs = chat.draftLatencyMs,
             usedBackup = chat.draftUsedBackup,
             selectedGreeting = greetingPref.greeting,
-            selectedSalutation = greetingPref.salutation,
-            isDraftAdminEdited = chat.draftIsAdminEdited
+            selectedSalutation = resolvedSalutation,
+            isDraftAdminEdited = chat.draftIsAdminEdited,
+            activeDraftLogId = chat.activeDraftLogId
         )
         viewModelScope.launch {
             val recent = withContext(Dispatchers.IO) {
@@ -1367,6 +1644,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val freshChat = if (chat.id > 0L) {
                 withContext(Dispatchers.IO) { importantChatRepo.getById(chat.id) }
+            } else {
+                null
+            }
+            val resolvedLogId = freshChat?.activeDraftLogId ?: chat.activeDraftLogId
+            val freshEvalStatus = if (resolvedLogId > 0L) {
+                withContext(Dispatchers.IO) {
+                    draftEvalRepo.getById(resolvedLogId)?.let {
+                        DraftEvaluationStatus.fromName(it.status)
+                    }
+                }
             } else {
                 null
             }
@@ -1385,7 +1672,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastDraftModelId = if (shouldApplyFreshDraft) freshChat!!.draftModelId else state.lastDraftModelId,
                         lastDraftLatencyMs = if (shouldApplyFreshDraft) freshChat!!.draftLatencyMs else state.lastDraftLatencyMs,
                         usedBackup = if (shouldApplyFreshDraft) freshChat!!.draftUsedBackup else state.usedBackup,
-                        isDraftAdminEdited = if (shouldApplyFreshDraft) freshChat!!.draftIsAdminEdited else state.isDraftAdminEdited
+                        isDraftAdminEdited = if (shouldApplyFreshDraft) freshChat!!.draftIsAdminEdited else state.isDraftAdminEdited,
+                        activeDraftLogId = if (shouldApplyFreshDraft) resolvedLogId else state.activeDraftLogId,
+                        activeDraftStatus = if (shouldApplyFreshDraft) freshEvalStatus else state.activeDraftStatus
                     )
                 } else {
                     state
@@ -1428,7 +1717,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun generateManualReplyDraft() {
+    fun generateManualReplyDraft(isRegenerate: Boolean = false) {
         val state = _manualReplyState.value
         val chat = state.chat ?: return
         val current = settings.value
@@ -1439,6 +1728,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val previousDraftLogId = state.activeDraftLogId
         manualDraftJob?.cancel()
         _manualReplyState.update {
             it.copy(
@@ -1457,21 +1747,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     packageName = chat.packageName,
                     incomingMessage = latestCustomerMsg,
                     style = state.selectedStyle,
-                    adminIntent = state.adminIntent
+                    adminIntent = state.adminIntent,
+                    phoneNumber = state.knownPhoneNumber
                 )
             }
 
-            if (result.outcome is ManualDraftOutcome.Success && result.cleanedDraft.isNotBlank() && chat.id > 0L) {
+            var newEvalLogId = 0L
+            if (result.outcome is ManualDraftOutcome.Success && result.cleanedDraft.isNotBlank()) {
                 withContext(Dispatchers.IO) {
-                    importantChatRepo.saveManualGeneratedDraft(
+                    if (isRegenerate && previousDraftLogId > 0L) {
+                        draftEvalRepo.markRegenerated(previousDraftLogId)
+                    }
+                    newEvalLogId = draftEvalRepo.recordGeneratedDraft(
                         chatId = chat.id,
-                        draftText = result.cleanedDraft,
-                        draftMeta = result.meta,
-                        provider = result.providerName,
-                        modelId = result.modelId,
-                        latencyMs = result.latencyMs,
-                        usedBackup = result.usedBackup
+                        senderKey = chat.senderKey,
+                        senderName = chat.senderName,
+                        customerMessage = latestCustomerMsg,
+                        originalDraft = result.cleanedDraft,
+                        modelName = result.modelId,
+                        providerName = result.providerName,
+                        source = if (isRegenerate) DraftEvaluationSource.REGENERATE else DraftEvaluationSource.MANUAL
                     )
+                    if (chat.id > 0L) {
+                        importantChatRepo.saveManualGeneratedDraft(
+                            chatId = chat.id,
+                            draftText = result.cleanedDraft,
+                            draftMeta = result.meta,
+                            provider = result.providerName,
+                            modelId = result.modelId,
+                            latencyMs = result.latencyMs,
+                            usedBackup = result.usedBackup,
+                            draftLogId = newEvalLogId
+                        )
+                    }
                 }
             }
 
@@ -1482,20 +1790,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (val outcome = result.outcome) {
                     is ManualDraftOutcome.Success -> {
                         draftLocalRevision++
-                        currentState.copy(
-                            draftText = result.cleanedDraft,
-                            isGenerating = false,
-                            lastDraftMeta = result.meta,
-                            lastDraftProvider = result.providerName,
-                            lastDraftModelId = result.modelId,
-                            lastDraftLatencyMs = result.latencyMs,
-                            usedBackup = result.usedBackup,
-                            isDraftAdminEdited = false,
-                            errorMessage = null,
-                            warningMessage = if (result.cleanedDraft.isBlank()) {
-                                "Draf AI kosong. Silakan klik Buat ulang atau ketik manual."
-                            } else null
-                        )
+                        if (result.cleanedDraft.isBlank()) {
+                            currentState.copy(
+                                isGenerating = false,
+                                errorMessage = null,
+                                warningMessage = "Draf AI kosong. Silakan klik Buat ulang atau ketik manual."
+                            )
+                        } else {
+                            currentState.copy(
+                                draftText = result.cleanedDraft,
+                                isGenerating = false,
+                                lastDraftMeta = result.meta,
+                                lastDraftProvider = result.providerName,
+                                lastDraftModelId = result.modelId,
+                                lastDraftLatencyMs = result.latencyMs,
+                                usedBackup = result.usedBackup,
+                                isDraftAdminEdited = false,
+                                activeDraftLogId = newEvalLogId,
+                                activeDraftStatus = DraftEvaluationStatus.BELUM_DINILAI,
+                                errorMessage = null,
+                                warningMessage = null
+                            )
+                        }
                     }
 
                     is ManualDraftOutcome.Failed -> {
@@ -1505,6 +1821,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessage = prefix + outcome.finalErrorSummary
                         )
                     }
+                }
+            }
+        }
+    }
+
+    fun markActiveDraftWrong() {
+        val logId = _manualReplyState.value.activeDraftLogId
+        if (logId <= 0L) return
+        viewModelScope.launch(Dispatchers.IO) {
+            draftEvalRepo.markWrong(logId)
+        }
+        _manualReplyState.update { current ->
+            if (current.activeDraftLogId == logId) {
+                current.copy(activeDraftStatus = DraftEvaluationStatus.SALAH)
+            } else {
+                current
+            }
+        }
+        _toastMessage.value = getApplication<Application>().getString(R.string.draft_log_marked_wrong_toast)
+    }
+
+    fun setDraftEvaluationFilter(status: DraftEvaluationStatus?) {
+        _draftEvaluationFilter.value = status
+    }
+
+    fun clearDraftEvaluationLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            draftEvalRepo.clearAll()
+        }
+        _manualReplyState.update {
+            it.copy(activeDraftLogId = 0L, activeDraftStatus = null)
+        }
+        _toastMessage.value = getApplication<Application>().getString(R.string.draft_log_cleared_toast)
+    }
+
+    fun exportDraftEvaluationCsv(context: Context) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val currentLogs = draftEvaluationLogs.value
+            val result = draftEvalRepo.exportToCsvFile(app, currentLogs)
+            result.onSuccess { file ->
+                runCatching {
+                    val uri = FileProvider.getUriForFile(
+                        app,
+                        "${app.packageName}.fileprovider",
+                        file
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_TITLE, file.name)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(
+                        shareIntent,
+                        app.getString(R.string.draft_log_export_share_title)
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                }.onFailure { err ->
+                    _toastMessage.value = app.getString(
+                        R.string.draft_log_export_failed_toast,
+                        err.message ?: err.javaClass.simpleName
+                    )
+                }
+            }.onFailure { err ->
+                _toastMessage.value = if (err is IllegalStateException) {
+                    app.getString(R.string.draft_log_export_empty_toast)
+                } else {
+                    app.getString(
+                        R.string.draft_log_export_failed_toast,
+                        err.message ?: err.javaClass.simpleName
+                    )
                 }
             }
         }
@@ -1668,106 +2058,310 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .ifEmpty {
                     listOfNotNull(chat.originalMessage.takeIf { it.isNotBlank() })
                 }
-            val customAlias = AllowedContactHelper.findMatch(chat.senderName, current.allowedContacts)
+            val matchedContact = AllowedContactHelper.findMatch(
+                identifier = chat.senderName,
+                allowedContacts = current.allowedContacts,
+                phoneNumber = _manualReplyState.value.knownPhoneNumber
+            )
+            val customAlias = matchedContact
                 ?.alias
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
 
-            val systemPrompt = ManualReplyHelper.composePolishDraftPrompt(
-                ruleTemplate = current.polishAiRule,
+            val outcome = executePolishRequest(
+                current = current,
+                sourceNote = sourceNote,
                 greeting = greeting,
                 salutation = salutation,
                 customAlias = customAlias,
-                customerMessagesForGreetingCheck = customerMsgsForGreeting
-            )
-            val userContextMessage = ManualReplyHelper.buildPolishUserMessage(
-                adminNote = sourceNote,
-                recentMessages = lastFiveMessages
-            )
-
-            val primaryEndpoint = AiEndpointConfig(
-                apiKey = current.apiKey,
-                provider = current.detectedProvider,
-                modelId = current.selectedModel
-            )
-            val backupEndpoint = if (current.hasBackupConfigured) {
-                AiEndpointConfig(
-                    apiKey = current.backupApiKey,
-                    provider = current.backupProvider,
-                    modelId = current.backupModel
-                )
-            } else {
-                null
-            }
-            val targetLength = if (current.replyLength == ReplyLength.DETAILED) {
-                ReplyLength.DETAILED
-            } else {
-                ReplyLength.NORMAL
-            }
-
-            val outcome = container.failoverExecutor.executeManualDraft(
-                primary = primaryEndpoint,
-                backup = backupEndpoint,
-                invokeAi = { endpoint ->
-                    aiClient.generateReply(
-                        rawApiKey = endpoint.apiKey,
-                        provider = endpoint.provider,
-                        modelId = endpoint.modelId,
-                        systemPrompt = systemPrompt,
-                        senderName = "",
-                        incomingMessage = userContextMessage,
-                        replyLength = targetLength,
-                        systemPromptAlreadyComposed = true
-                    )
-                },
-                onDiagnostic = { stage, detail ->
-                    container.diagnosticsTracker.record(
-                        stage = stage,
-                        detail = detail,
-                        packageName = chat.packageName,
-                        sender = chat.senderName
-                    )
-                }
+                recentMessages = lastFiveMessages,
+                customerMsgsForGreeting = customerMsgsForGreeting,
+                packageName = chat.packageName,
+                senderName = chat.senderName,
+                isNewChatNoHistory = false,
+                customerStatus = matchedContact?.customerStatus
             )
 
             _manualReplyState.update { currentState ->
                 if (currentState.chat?.senderKey != chat.senderKey || currentState.chat.id != chat.id) {
                     return@update currentState
                 }
-                when (outcome) {
-                    is ManualDraftOutcome.Success -> {
-                        val cleanedDraft = ManualReplyHelper.sanitizeDraft(outcome.reply.replyText)
-                        val backupNote = if (outcome.usedBackup) " · via cadangan" else ""
-                        if (cleanedDraft.isBlank()) {
-                            currentState.copy(
-                                isGenerating = false,
-                                polishPreviewDraft = null,
-                                polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_draft_error)
-                            )
-                        } else {
-                            currentState.copy(
-                                isGenerating = false,
-                                polishPreviewDraft = cleanedDraft,
-                                polishErrorMessage = null,
-                                lastDraftMeta = "${outcome.reply.provider.shortName} · ${outcome.reply.modelId} · ${outcome.reply.latencyMs} ms$backupNote",
-                                lastDraftProvider = outcome.reply.provider.shortName,
-                                lastDraftModelId = outcome.reply.modelId,
-                                lastDraftLatencyMs = outcome.reply.latencyMs,
-                                usedBackup = outcome.usedBackup
-                            )
-                        }
-                    }
-
-                    is ManualDraftOutcome.Failed -> {
-                        val prefix = if (outcome.isKeyOrQuotaIssue) "Cek API key / kuota AI: " else "Gagal merapikan: "
-                        currentState.copy(
-                            isGenerating = false,
-                            polishPreviewDraft = null,
-                            polishErrorMessage = prefix + outcome.finalErrorSummary
-                        )
-                    }
-                }
+                applyPolishOutcome(currentState, outcome)
             }
+        }
+    }
+
+    fun startNewChatPolish(rawMessage: String) {
+        val sourceNote = rawMessage.trim()
+        if (sourceNote.isEmpty()) {
+            _newChatPolishState.update {
+                it.copy(polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_note_error))
+            }
+            return
+        }
+        val state = _newChatPolishState.value
+        val defaults = settings.value
+        val greeting = if (state.isPolishPanelVisible) state.selectedGreeting else defaults.polishDefaultGreeting
+        val salutation = if (state.isPolishPanelVisible) state.selectedSalutation else defaults.polishDefaultSalutation
+        launchNewChatPolish(
+            sourceNote = sourceNote,
+            greeting = greeting,
+            salutation = salutation
+        )
+    }
+
+    fun selectNewChatPolishGreeting(greeting: com.example.model.DraftGreeting) {
+        val state = _newChatPolishState.value
+        _newChatPolishState.update {
+            it.copy(selectedGreeting = greeting, polishErrorMessage = null)
+        }
+        if (state.isPolishPanelVisible && state.polishSourceNote.isNotBlank()) {
+            launchNewChatPolish(
+                sourceNote = state.polishSourceNote,
+                greeting = greeting,
+                salutation = state.selectedSalutation
+            )
+        }
+    }
+
+    fun selectNewChatPolishSalutation(salutation: com.example.model.DraftSalutation) {
+        val state = _newChatPolishState.value
+        _newChatPolishState.update {
+            it.copy(selectedSalutation = salutation, polishErrorMessage = null)
+        }
+        if (state.isPolishPanelVisible && state.polishSourceNote.isNotBlank()) {
+            launchNewChatPolish(
+                sourceNote = state.polishSourceNote,
+                greeting = state.selectedGreeting,
+                salutation = salutation
+            )
+        }
+    }
+
+    fun retryNewChatPolish() {
+        val state = _newChatPolishState.value
+        val sourceNote = state.polishSourceNote.trim()
+        if (sourceNote.isEmpty()) {
+            _newChatPolishState.update {
+                it.copy(polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_note_error))
+            }
+            return
+        }
+        launchNewChatPolish(
+            sourceNote = sourceNote,
+            greeting = state.selectedGreeting,
+            salutation = state.selectedSalutation
+        )
+    }
+
+    fun applyNewChatPolishDraft(): String? {
+        val polished = _newChatPolishState.value.polishPreviewDraft?.trim().orEmpty()
+        if (polished.isEmpty()) return null
+        newChatPolishJob?.cancel()
+        newChatPolishJob = null
+        _newChatPolishState.update {
+            it.copy(
+                isGenerating = false,
+                isPolishPanelVisible = false,
+                polishPreviewDraft = null,
+                polishSourceNote = "",
+                polishErrorMessage = null
+            )
+        }
+        return polished
+    }
+
+    fun cancelNewChatPolish() {
+        newChatPolishJob?.cancel()
+        newChatPolishJob = null
+        _newChatPolishState.update {
+            it.copy(
+                isGenerating = false,
+                isPolishPanelVisible = false,
+                polishPreviewDraft = null,
+                polishSourceNote = "",
+                polishErrorMessage = null
+            )
+        }
+    }
+
+    fun resetNewChatPolish() {
+        newChatPolishJob?.cancel()
+        newChatPolishJob = null
+        val defaults = settings.value
+        _newChatPolishState.value = ManualReplyUiState(
+            selectedGreeting = defaults.polishDefaultGreeting,
+            selectedSalutation = defaults.polishDefaultSalutation
+        )
+    }
+
+    private fun launchNewChatPolish(
+        sourceNote: String,
+        greeting: com.example.model.DraftGreeting,
+        salutation: com.example.model.DraftSalutation
+    ) {
+        val current = settings.value
+        newChatPolishJob?.cancel()
+        if (!current.isConfigured) {
+            _newChatPolishState.update {
+                it.copy(
+                    selectedGreeting = greeting,
+                    selectedSalutation = salutation,
+                    isPolishPanelVisible = true,
+                    polishSourceNote = sourceNote,
+                    polishPreviewDraft = null,
+                    isGenerating = false,
+                    polishErrorMessage = "Atur API Key terlebih dahulu di halaman Pengaturan.",
+                    errorMessage = null
+                )
+            }
+            return
+        }
+
+        _newChatPolishState.update {
+            it.copy(
+                selectedGreeting = greeting,
+                selectedSalutation = salutation,
+                isPolishPanelVisible = true,
+                polishSourceNote = sourceNote,
+                polishPreviewDraft = null,
+                isGenerating = true,
+                polishErrorMessage = null,
+                errorMessage = null,
+                warningMessage = null
+            )
+        }
+
+        newChatPolishJob = viewModelScope.launch {
+            val outcome = executePolishRequest(
+                current = current,
+                sourceNote = sourceNote,
+                greeting = greeting,
+                salutation = salutation,
+                customAlias = null,
+                recentMessages = emptyList(),
+                customerMsgsForGreeting = emptyList(),
+                packageName = "",
+                senderName = "Chat Baru",
+                isNewChatNoHistory = true
+            )
+
+            _newChatPolishState.update { currentState ->
+                if (!currentState.isPolishPanelVisible || currentState.polishSourceNote != sourceNote) {
+                    return@update currentState
+                }
+                applyPolishOutcome(currentState, outcome)
+            }
+        }
+    }
+
+    private suspend fun executePolishRequest(
+        current: AppSettings,
+        sourceNote: String,
+        greeting: com.example.model.DraftGreeting,
+        salutation: com.example.model.DraftSalutation,
+        customAlias: String?,
+        recentMessages: List<ImportantChatMessageEntity>,
+        customerMsgsForGreeting: List<String>,
+        packageName: String,
+        senderName: String,
+        isNewChatNoHistory: Boolean,
+        customerStatus: CustomerStatus? = null
+    ): ManualDraftOutcome {
+        val systemPrompt = ManualReplyHelper.composePolishDraftPrompt(
+            ruleTemplate = current.polishAiRule,
+            greeting = greeting,
+            salutation = salutation,
+            customAlias = customAlias,
+            customerMessagesForGreetingCheck = customerMsgsForGreeting,
+            isNewChatNoHistory = isNewChatNoHistory,
+            customerStatus = customerStatus
+        )
+        val userContextMessage = ManualReplyHelper.buildPolishUserMessage(
+            adminNote = sourceNote,
+            recentMessages = recentMessages
+        )
+
+        val primaryEndpoint = AiEndpointConfig(
+            apiKey = current.apiKey,
+            provider = current.detectedProvider,
+            modelId = current.selectedModel
+        )
+        val backupEndpoint = if (current.hasBackupConfigured) {
+            AiEndpointConfig(
+                apiKey = current.backupApiKey,
+                provider = current.backupProvider,
+                modelId = current.backupModel
+            )
+        } else {
+            null
+        }
+        val targetLength = if (current.replyLength == ReplyLength.DETAILED) {
+            ReplyLength.DETAILED
+        } else {
+            ReplyLength.NORMAL
+        }
+
+        return container.failoverExecutor.executeManualDraft(
+            primary = primaryEndpoint,
+            backup = backupEndpoint,
+            invokeAi = { endpoint ->
+                aiClient.generateReply(
+                    rawApiKey = endpoint.apiKey,
+                    provider = endpoint.provider,
+                    modelId = endpoint.modelId,
+                    systemPrompt = systemPrompt,
+                    senderName = "",
+                    incomingMessage = userContextMessage,
+                    replyLength = targetLength,
+                    systemPromptAlreadyComposed = true
+                )
+            },
+            onDiagnostic = { stage, detail ->
+                container.diagnosticsTracker.record(
+                    stage = stage,
+                    detail = detail,
+                    packageName = packageName,
+                    sender = senderName
+                )
+            }
+        )
+    }
+
+    private fun applyPolishOutcome(
+        currentState: ManualReplyUiState,
+        outcome: ManualDraftOutcome
+    ): ManualReplyUiState = when (outcome) {
+        is ManualDraftOutcome.Success -> {
+            val cleanedDraft = ManualReplyHelper.sanitizeDraft(outcome.reply.replyText)
+            val backupNote = if (outcome.usedBackup) " · via cadangan" else ""
+            if (cleanedDraft.isBlank()) {
+                currentState.copy(
+                    isGenerating = false,
+                    polishPreviewDraft = null,
+                    polishErrorMessage = getApplication<Application>().getString(R.string.polish_empty_draft_error)
+                )
+            } else {
+                currentState.copy(
+                    isGenerating = false,
+                    polishPreviewDraft = cleanedDraft,
+                    polishErrorMessage = null,
+                    lastDraftMeta = "${outcome.reply.provider.shortName} · ${outcome.reply.modelId} · ${outcome.reply.latencyMs} ms$backupNote",
+                    lastDraftProvider = outcome.reply.provider.shortName,
+                    lastDraftModelId = outcome.reply.modelId,
+                    lastDraftLatencyMs = outcome.reply.latencyMs,
+                    usedBackup = outcome.usedBackup
+                )
+            }
+        }
+
+        is ManualDraftOutcome.Failed -> {
+            val prefix = if (outcome.isKeyOrQuotaIssue) "Cek API key / kuota AI: " else "Gagal merapikan: "
+            currentState.copy(
+                isGenerating = false,
+                polishPreviewDraft = null,
+                polishErrorMessage = prefix + outcome.finalErrorSummary
+            )
         }
     }
 
@@ -1811,6 +2405,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.filterEngine.recordReplySent(chat.packageName, chat.senderName, safeDraft)
                 val queueKey = container.replyQueueScheduler.buildSenderKey(chat.packageName, chat.senderName)
                 container.cancelPendingReply(queueKey)
+                if (state.activeDraftLogId > 0L) {
+                    draftEvalRepo.recordSent(state.activeDraftLogId, safeDraft)
+                }
                 if (chat.id > 0L) {
                     importantChatRepo.updateStatus(chat.id, ImportantChatStatus.DIPROSES)
                     saveDraftJob?.cancel()
@@ -1885,7 +2482,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             polishPreviewDraft = null,
                             isPolishPanelVisible = false,
                             polishErrorMessage = null,
-                            isDraftAdminEdited = false
+                            isDraftAdminEdited = false,
+                            activeDraftLogId = 0L,
+                            activeDraftStatus = null
                         )
                     }
                 } else {
@@ -1936,6 +2535,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     replyText = cleanDraft,
                     replyActionStore = container.replyActionStore
                 )
+                if (state.activeDraftLogId > 0L && openResult.target != com.example.service.OpenPasteTarget.NONE) {
+                    draftEvalRepo.recordRedirectedToWhatsApp(state.activeDraftLogId, cleanDraft)
+                }
                 val notice = when {
                     openResult.target == com.example.service.OpenPasteTarget.WA_ME_PREFILLED && !phone.isNullOrBlank() ->
                         "Belum terkirim — teks disalin dan chat WhatsApp nomor tersebut dibuka dengan teks terisi. Tempel jika perlu lalu kirim manual."
@@ -1978,6 +2580,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             replyText = cleanDraft,
             replyActionStore = container.replyActionStore
         )
+        val activeLogId = _manualReplyState.value.activeDraftLogId
+        if (activeLogId > 0L && openResult.target != com.example.service.OpenPasteTarget.NONE) {
+            viewModelScope.launch(Dispatchers.IO) {
+                draftEvalRepo.recordRedirectedToWhatsApp(activeLogId, cleanDraft)
+            }
+        }
         val notice = when (openResult.target) {
             com.example.service.OpenPasteTarget.WA_ME_PREFILLED ->
                 "Teks disalin dan chat nomor tersebut dibuka dengan teks terisi. Tempel jika perlu lalu kirim."
@@ -2271,7 +2879,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             threads: List<ImportantChatThread>,
             listFilter: ChatListFilter,
             query: String,
-            allowedContacts: List<com.example.model.AllowedContact> = emptyList()
+            allowedContacts: List<com.example.model.AllowedContact> = emptyList(),
+            customerStatusFilter: CustomerStatus? = null
         ): List<ImportantChatThread> {
             val q = query.trim().lowercase()
             return threads.filter { thread ->
@@ -2283,20 +2892,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ChatListFilter.UNREAD -> thread.unreadCount > 0
                     ChatListFilter.IMPORTANT -> thread.isImportant
                 }
-                val displayAlias = AllowedContactHelper.displayNameFor(
-                    thread.senderName,
-                    allowedContacts
+                val matchedContact = AllowedContactHelper.findMatch(
+                    identifier = thread.senderName,
+                    allowedContacts = allowedContacts
                 )
+                val matchesCustomerStatus = if (customerStatusFilter == null) {
+                    true
+                } else {
+                    matchedContact?.customerStatus == customerStatusFilter
+                }
+                val displayAlias = matchedContact?.displayName?.takeIf { it.isNotEmpty() } ?: thread.senderName
                 val matchesQuery = q.isEmpty() ||
                     thread.senderName.lowercase().contains(q) ||
                     displayAlias.lowercase().contains(q) ||
                     thread.lastMessagePreview.lowercase().contains(q) ||
                     thread.lastMessageSenderName.lowercase().contains(q) ||
+                    (matchedContact?.customerStatus?.label?.lowercase()?.contains(q) == true) ||
                     (thread.isImportant && (
                         thread.summary.lowercase().contains(q) ||
                             thread.highestCategory.label.lowercase().contains(q)
                         ))
-                matchesFilter && matchesQuery
+                matchesFilter && matchesCustomerStatus && matchesQuery
             }
         }
     }

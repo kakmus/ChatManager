@@ -348,7 +348,8 @@ class ImportantChatRepository(
         provider: String = "",
         modelId: String = "",
         latencyMs: Long = 0L,
-        usedBackup: Boolean = false
+        usedBackup: Boolean = false,
+        draftLogId: Long = 0L
     ): Boolean {
         if (chatId <= 0L) return false
         return dao.saveAutoDraftIfNotEdited(
@@ -358,7 +359,8 @@ class ImportantChatRepository(
             draftProvider = provider,
             draftModelId = modelId,
             draftLatencyMs = latencyMs,
-            draftUsedBackup = usedBackup
+            draftUsedBackup = usedBackup,
+            draftLogId = draftLogId
         ) > 0
     }
 
@@ -369,7 +371,8 @@ class ImportantChatRepository(
         provider: String = "",
         modelId: String = "",
         latencyMs: Long = 0L,
-        usedBackup: Boolean = false
+        usedBackup: Boolean = false,
+        draftLogId: Long = 0L
     ) {
         if (chatId <= 0L) return
         dao.saveManualGeneratedDraft(
@@ -379,7 +382,8 @@ class ImportantChatRepository(
             draftProvider = provider,
             draftModelId = modelId,
             draftLatencyMs = latencyMs,
-            draftUsedBackup = usedBackup
+            draftUsedBackup = usedBackup,
+            draftLogId = draftLogId
         )
     }
 

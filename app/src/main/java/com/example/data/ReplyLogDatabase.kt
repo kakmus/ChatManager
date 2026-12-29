@@ -58,7 +58,8 @@ data class ImportantChatEntity(
     @ColumnInfo(defaultValue = "") val draftProvider: String = "",
     @ColumnInfo(defaultValue = "") val draftModelId: String = "",
     @ColumnInfo(defaultValue = "0") val draftLatencyMs: Long = 0L,
-    @ColumnInfo(defaultValue = "0") val draftUsedBackup: Boolean = false
+    @ColumnInfo(defaultValue = "0") val draftUsedBackup: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val activeDraftLogId: Long = 0L
 )
 
 @Entity(
@@ -81,6 +82,29 @@ data class ImportantChatMessageEntity(
     val dedupeKey: String,
     @ColumnInfo(defaultValue = "0") val isGroup: Boolean = false,
     @ColumnInfo(defaultValue = "") val memberSenderName: String = ""
+)
+
+@Entity(
+    tableName = "draft_evaluation_logs",
+    indices = [
+        Index(value = ["timestamp"]),
+        Index(value = ["status"]),
+        Index(value = ["chatId"])
+    ]
+)
+data class DraftEvaluationLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestamp: Long = System.currentTimeMillis(),
+    val chatId: Long = 0L,
+    val senderKey: String = "",
+    val senderName: String = "",
+    val customerMessage: String,
+    val originalDraft: String,
+    val sentText: String = "",
+    val status: String = com.example.model.DraftEvaluationStatus.BELUM_DINILAI.name,
+    val modelName: String = "",
+    val providerName: String = "",
+    val source: String = com.example.model.DraftEvaluationSource.AUTO.name
 )
 
 @Dao
@@ -194,6 +218,7 @@ interface ImportantChatDao {
             draftModelId = :draftModelId,
             draftLatencyMs = :draftLatencyMs,
             draftUsedBackup = :draftUsedBackup,
+            activeDraftLogId = :draftLogId,
             draftIsAdminEdited = 0
         WHERE id = :id AND draftIsAdminEdited = 0
         """
@@ -205,7 +230,8 @@ interface ImportantChatDao {
         draftProvider: String,
         draftModelId: String,
         draftLatencyMs: Long,
-        draftUsedBackup: Boolean
+        draftUsedBackup: Boolean,
+        draftLogId: Long = 0L
     ): Int
 
     @Query(
@@ -217,6 +243,7 @@ interface ImportantChatDao {
             draftModelId = :draftModelId,
             draftLatencyMs = :draftLatencyMs,
             draftUsedBackup = :draftUsedBackup,
+            activeDraftLogId = :draftLogId,
             draftIsAdminEdited = 0
         WHERE id = :id
         """
@@ -228,7 +255,8 @@ interface ImportantChatDao {
         draftProvider: String,
         draftModelId: String,
         draftLatencyMs: Long,
-        draftUsedBackup: Boolean
+        draftUsedBackup: Boolean,
+        draftLogId: Long = 0L
     )
 
     @Query(
@@ -250,6 +278,7 @@ interface ImportantChatDao {
             draftModelId = '',
             draftLatencyMs = 0,
             draftUsedBackup = 0,
+            activeDraftLogId = 0,
             draftIsAdminEdited = 0
         WHERE id = :id
         """
@@ -290,19 +319,73 @@ interface ImportantChatMessageDao {
     suspend fun deleteOlderThan(cutoffMs: Long): Int
 }
 
+@Dao
+interface DraftEvaluationLogDao {
+    @Query("SELECT * FROM draft_evaluation_logs ORDER BY timestamp DESC, id DESC")
+    fun getAllLogs(): Flow<List<DraftEvaluationLogEntity>>
+
+    @Query("SELECT * FROM draft_evaluation_logs WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): DraftEvaluationLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: DraftEvaluationLogEntity): Long
+
+    @Query("UPDATE draft_evaluation_logs SET status = 'SALAH' WHERE id = :id")
+    suspend fun markWrong(id: Long): Int
+
+    @Query(
+        """
+        UPDATE draft_evaluation_logs
+        SET status = 'DIBUAT_ULANG'
+        WHERE id = :id
+          AND status != 'SALAH'
+          AND status != 'BENAR'
+          AND status != 'PERBAIKAN'
+        """
+    )
+    suspend fun markRegeneratedIfAllowed(id: Long): Int
+
+    @Query(
+        """
+        UPDATE draft_evaluation_logs
+        SET sentText = :sentText,
+            status = CASE WHEN status = 'SALAH' THEN 'SALAH' ELSE :newStatus END
+        WHERE id = :id
+        """
+    )
+    suspend fun recordSent(id: Long, sentText: String, newStatus: String): Int
+
+    @Query(
+        """
+        UPDATE draft_evaluation_logs
+        SET sentText = :sentText
+        WHERE id = :id
+        """
+    )
+    suspend fun recordRedirectedTextOnly(id: Long, sentText: String): Int
+
+    @Query("DELETE FROM draft_evaluation_logs WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM draft_evaluation_logs")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ReplyLogEntity::class,
         ImportantChatEntity::class,
-        ImportantChatMessageEntity::class
+        ImportantChatMessageEntity::class,
+        DraftEvaluationLogEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun replyLogDao(): ReplyLogDao
     abstract fun importantChatDao(): ImportantChatDao
     abstract fun importantChatMessageDao(): ImportantChatMessageDao
+    abstract fun draftEvaluationLogDao(): DraftEvaluationLogDao
 
     companion object {
         @Volatile
@@ -386,13 +469,48 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `important_chats` ADD COLUMN `activeDraftLogId` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `draft_evaluation_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `chatId` INTEGER NOT NULL,
+                        `senderKey` TEXT NOT NULL,
+                        `senderName` TEXT NOT NULL,
+                        `customerMessage` TEXT NOT NULL,
+                        `originalDraft` TEXT NOT NULL,
+                        `sentText` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `providerName` TEXT NOT NULL,
+                        `source` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_draft_evaluation_logs_timestamp` ON `draft_evaluation_logs` (`timestamp`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_draft_evaluation_logs_status` ON `draft_evaluation_logs` (`status`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_draft_evaluation_logs_chatId` ON `draft_evaluation_logs` (`chatId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "balasai_logs.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
             }
         }
     }
