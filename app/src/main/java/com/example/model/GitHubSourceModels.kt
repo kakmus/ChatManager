@@ -90,3 +90,87 @@ data class GitHubSyncUiState(
     val warningMessage: String? = null,
     val infoMessage: String? = null
 )
+
+enum class CharLimitStatus {
+    NORMAL,
+    WARNING,
+    EXCEEDED
+}
+
+data class GitHubRulesFolderStats(
+    val usedChars: Int = 0,
+    val maxChars: Int = 8_000,
+    val selectedCount: Int = 0,
+    val perFileChars: Map<String, Int> = emptyMap(),
+    val truncatedFileNames: List<String> = emptyList(),
+    val truncatedFilePaths: Set<String> = emptySet(),
+    val status: CharLimitStatus = CharLimitStatus.NORMAL
+) {
+    val remainingChars: Int
+        get() = (maxChars - usedChars).coerceAtLeast(0)
+
+    val overLimitChars: Int
+        get() = (usedChars - maxChars).coerceAtLeast(0)
+}
+
+data class GitHubSkillFileStats(
+    val path: String,
+    val fileName: String,
+    val skillName: String,
+    val usedChars: Int,
+    val maxChars: Int = 4_000,
+    val status: CharLimitStatus
+) {
+    val remainingChars: Int
+        get() = (maxChars - usedChars).coerceAtLeast(0)
+
+    val overLimitChars: Int
+        get() = (usedChars - maxChars).coerceAtLeast(0)
+}
+
+data class GitHubKnowledgeSectionStats(
+    val title: String,
+    val usedChars: Int,
+    val maxChars: Int = 8_000,
+    val status: CharLimitStatus
+) {
+    val remainingChars: Int
+        get() = (maxChars - usedChars).coerceAtLeast(0)
+
+    val overLimitChars: Int
+        get() = (usedChars - maxChars).coerceAtLeast(0)
+}
+
+data class GitHubKnowledgeFileStats(
+    val path: String,
+    val fileName: String,
+    val totalChars: Int,
+    val sections: List<GitHubKnowledgeSectionStats>,
+    val maxChars: Int = 8_000,
+    val status: CharLimitStatus
+) {
+    val maxSectionChars: Int
+        get() = sections.maxOfOrNull { it.usedChars } ?: 0
+
+    val remainingChars: Int
+        get() = (maxChars - maxSectionChars).coerceAtLeast(0)
+
+    val overLimitChars: Int
+        get() = (maxSectionChars - maxChars).coerceAtLeast(0)
+
+    val oversizedSections: List<GitHubKnowledgeSectionStats>
+        get() = sections.filter { it.usedChars > maxChars }
+}
+
+data class GitHubFolderCharStats(
+    val rules: GitHubRulesFolderStats = GitHubRulesFolderStats(),
+    val skillsByPath: Map<String, GitHubSkillFileStats> = emptyMap(),
+    val knowledgeByPath: Map<String, GitHubKnowledgeFileStats> = emptyMap()
+) {
+    val anySkillOverLimit: Boolean
+        get() = skillsByPath.values.any { it.status == CharLimitStatus.EXCEEDED }
+
+    val anyKnowledgeOverLimit: Boolean
+        get() = knowledgeByPath.values.any { it.status == CharLimitStatus.EXCEEDED }
+}
+

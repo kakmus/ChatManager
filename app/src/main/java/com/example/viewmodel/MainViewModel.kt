@@ -32,6 +32,7 @@ import com.example.model.CustomReplyProfile
 import com.example.model.DraftEvaluationSource
 import com.example.model.DraftEvaluationStatus
 import com.example.model.GitHubSourceCategory
+import com.example.model.GitHubSourceDocument
 import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
 import com.example.model.ImportantCategory
@@ -336,6 +337,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _githubManifest = MutableStateFlow<GitHubSourceManifest?>(gitHubRepo.loadManifest())
     val githubManifest: StateFlow<GitHubSourceManifest?> = _githubManifest.asStateFlow()
 
+    private val _githubDocuments = MutableStateFlow<List<GitHubSourceDocument>>(emptyList())
+    val githubDocuments: StateFlow<List<GitHubSourceDocument>> = _githubDocuments.asStateFlow()
+
     private val _githubSyncState = MutableStateFlow(GitHubSyncUiState())
     val githubSyncState: StateFlow<GitHubSyncUiState> = _githubSyncState.asStateFlow()
 
@@ -374,6 +378,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var newChatPolishJob: Job? = null
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loadedManifest = _githubManifest.value
+            if (loadedManifest != null) {
+                _githubDocuments.value = gitHubRepo.loadDocuments(loadedManifest)
+            }
+        }
         viewModelScope.launch {
             allImportantChats.collect { chats ->
                 val state = _manualReplyState.value
@@ -817,6 +827,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             result.onSuccess { syncRes ->
                 _githubManifest.value = syncRes.manifest
+                _githubDocuments.value = withContext(Dispatchers.IO) {
+                    gitHubRepo.loadDocuments(syncRes.manifest)
+                }
                 prefsRepo.saveGitHubSyncState(syncRes.mergedSelectedPaths, hasSyncedOnce = true)
                 val warningText = syncRes.manifest.truncatedWarnings
                     .takeIf { it.isNotEmpty() }
@@ -876,6 +889,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 gitHubRepo.clearLocalData()
             }
             _githubManifest.value = null
+            _githubDocuments.value = emptyList()
             prefsRepo.clearGitHubLocalState()
             _githubSyncState.value = GitHubSyncUiState(
                 infoMessage = "Data lokal GitHub berhasil dihapus."

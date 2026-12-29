@@ -1,12 +1,34 @@
 package com.example
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.example.data.CustomRulesManager
 import com.example.data.GitHubSourceRepository
 import com.example.data.PromptContextSelector
+import com.example.model.AppSettings
+import com.example.model.CharLimitStatus
 import com.example.model.GitHubSourceCategory
 import com.example.model.GitHubSourceDocument
 import com.example.model.GitHubSourceFileEntry
+import com.example.model.GitHubSourceManifest
+import com.example.model.GitHubSyncUiState
 import com.example.model.ReplyLength
+import com.example.ui.components.GitHubSourceCard
+import com.example.ui.theme.BalasAiTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -35,6 +57,9 @@ class BalasAiGitHubSourceTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
 
     @Test
     fun parseRepoUrl_validAndInvalidCases() {
@@ -385,6 +410,178 @@ class BalasAiGitHubSourceTest {
 
         // Also verify sanitizeError masks tokens directly
         assertFalse(GitHubSourceRepository.sanitizeError("error with $secretToken", secretToken).contains(secretToken))
+    }
+
+    @Test
+    fun analyzeFolderCharStats_usesExactPromptFormatsThresholdsAndTruncatedFiles() {
+        val rule1Doc = GitHubSourceDocument(
+            GitHubSourceFileEntry("rules/01-sopan.md", GitHubSourceCategory.RULES, "01-sopan.md", 100),
+            "Selalu ramah."
+        )
+        val rule2ContentLen = 8_000 - PromptContextSelector.formatRuleBlock(rule1Doc).length - 2 - "### 02-aturan.md\n".length
+        val rule2Doc = GitHubSourceDocument(
+            GitHubSourceFileEntry("rules/02-aturan.md", GitHubSourceCategory.RULES, "02-aturan.md", 8_000),
+            "A".repeat(rule2ContentLen + 250) // melebihi 8.000
+        )
+        val rule3Doc = GitHubSourceDocument(
+            GitHubSourceFileEntry("rules/03-tambahan.md", GitHubSourceCategory.RULES, "03-tambahan.md", 50),
+            "Tambahan penutup."
+        )
+        val skillWarningDoc = GitHubSourceDocument(
+            GitHubSourceFileEntry("skills/sopan.md", GitHubSourceCategory.SKILLS, "sopan.md", 3_700),
+            "---\nname: sopan\n---\n" + "S".repeat(3_650)
+        )
+        val skillOverDoc = GitHubSourceDocument(
+            GitHubSourceFileEntry("skills/panjang.md", GitHubSourceCategory.SKILLS, "panjang.md", 4_200),
+            "---\nname: panjang\n---\n" + "P".repeat(4_100)
+        )
+        val knowledgeDoc = GitHubSourceDocument(
+            GitHubSourceFileEntry("knowledge/faq.md", GitHubSourceCategory.KNOWLEDGE, "faq.md", 9_000),
+            "# Jam Buka\nBuka 09.00\n\n# Daftar Harga Lengkap\n" + "H".repeat(8_250)
+        )
+        val docs = listOf(rule1Doc, rule2Doc, rule3Doc, skillWarningDoc, skillOverDoc, knowledgeDoc)
+
+        // Semua dicentang: rules/ melewati 8.000 dan memotong 02-aturan.md + 03-tambahan.md
+        val allChecked = docs.map { it.entry.path }.toSet()
+        val statsOver = PromptContextSelector.analyzeFolderCharStats(docs, allChecked)
+        val actualSelectedRules = PromptContextSelector.selectContext("", docs, allChecked)
+        val expectedJoinedLen = PromptContextSelector.formatRuleBlock(rule1Doc).length + 2 +
+            PromptContextSelector.formatRuleBlock(rule2Doc).length + 2 +
+            PromptContextSelector.formatRuleBlock(rule3Doc).length
+
+        assertTrue(actualSelectedRules.rulesWasTruncated)
+        assertEquals(expectedJoinedLen, statsOver.rules.usedChars)
+        assertEquals(CharLimitStatus.EXCEEDED, statsOver.rules.status)
+        assertEquals(0, statsOver.rules.remainingChars)
+        assertEquals(expectedJoinedLen - 8_000, statsOver.rules.overLimitChars)
+        assertEquals(listOf("02-aturan.md", "03-tambahan.md"), statsOver.rules.truncatedFileNames)
+
+        // Batas 90% (> 7.200 kuning, <= 7.200 normal)
+        assertEquals(CharLimitStatus.NORMAL, PromptContextSelector.charLimitStatus(7_200, 8_000))
+        assertEquals(CharLimitStatus.WARNING, PromptContextSelector.charLimitStatus(7_201, 8_000))
+        assertEquals(CharLimitStatus.EXCEEDED, PromptContextSelector.charLimitStatus(8_001, 8_000))
+
+        // Lepas centang rule2 & rule3: langsung turun ke normal dengan sisa karakter tepat
+        val onlyRule1Stats = PromptContextSelector.analyzeFolderCharStats(docs, setOf(rule1Doc.entry.path))
+        val rule1Len = PromptContextSelector.formatRuleBlock(rule1Doc).length
+        assertEquals(rule1Len, onlyRule1Stats.rules.usedChars)
+        assertEquals(8_000 - rule1Len, onlyRule1Stats.rules.remainingChars)
+        assertEquals(CharLimitStatus.NORMAL, onlyRule1Stats.rules.status)
+        assertTrue(onlyRule1Stats.rules.truncatedFileNames.isEmpty())
+
+        // skills/: per file, tidak dijumlahkan
+        val skillWarnStats = statsOver.skillsByPath.getValue("skills/sopan.md")
+        assertEquals(CharLimitStatus.WARNING, skillWarnStats.status)
+        assertTrue(skillWarnStats.usedChars in 3_601..4_000)
+
+        val skillOverStats = statsOver.skillsByPath.getValue("skills/panjang.md")
+        assertEquals(CharLimitStatus.EXCEEDED, skillOverStats.status)
+        assertTrue(skillOverStats.usedChars > 4_000)
+        assertEquals(0, skillOverStats.remainingChars)
+
+        // knowledge/: tandai bagian > 8.000
+        val knowledgeStats = statsOver.knowledgeByPath.getValue("knowledge/faq.md")
+        assertEquals(CharLimitStatus.EXCEEDED, knowledgeStats.status)
+        assertEquals(1, knowledgeStats.oversizedSections.size)
+        assertEquals("Daftar Harga Lengkap", knowledgeStats.oversizedSections.first().title)
+    }
+
+    @Test
+    fun githubSourceCard_updatesRulesCounterLiveAndDisplaysSkillsAndKnowledgeInfo() {
+        val rule1 = GitHubSourceDocument(
+            GitHubSourceFileEntry("rules/01-inti.md", GitHubSourceCategory.RULES, "01-inti.md", 100),
+            "Gunakan bahasa sopan."
+        )
+        val rule2 = GitHubSourceDocument(
+            GitHubSourceFileEntry("rules/02-panjang.md", GitHubSourceCategory.RULES, "02-panjang.md", 8_200),
+            "R".repeat(8_100)
+        )
+        val skill = GitHubSourceDocument(
+            GitHubSourceFileEntry("skills/cek.md", GitHubSourceCategory.SKILLS, "cek.md", 200),
+            "---\nname: cek\n---\nCek stok."
+        )
+        val knowledge = GitHubSourceDocument(
+            GitHubSourceFileEntry("knowledge/katalog.md", GitHubSourceCategory.KNOWLEDGE, "katalog.md", 8_500),
+            "# Katalog\n" + "K".repeat(8_200)
+        )
+        val docs = listOf(rule1, rule2, skill, knowledge)
+        val manifest = GitHubSourceManifest(
+            repoUrl = "https://github.com/owner/repo",
+            branch = "main",
+            resolvedBranch = "main",
+            syncedAtMs = 1_700_000_000_000L,
+            files = docs.map { it.entry }
+        )
+
+        var currentSettings by mutableStateOf(
+            AppSettings(
+                githubSourceEnabled = true,
+                githubHasSyncedOnce = true,
+                githubSelectedPaths = docs.map { it.entry.path }.toSet()
+            )
+        )
+
+        composeTestRule.setContent {
+            BalasAiTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    GitHubSourceCard(
+                        settings = currentSettings,
+                        manifest = manifest,
+                        documents = docs,
+                        syncState = GitHubSyncUiState(),
+                        onToggleEnabled = {},
+                        onToggleAutoIncludeNew = {},
+                        onSync = { _, _, _ -> },
+                        onToggleFileSelection = { path, checked ->
+                            val next = currentSettings.githubSelectedPaths.toMutableSet()
+                            if (checked) next.add(path) else next.remove(path)
+                            currentSettings = currentSettings.copy(githubSelectedPaths = next)
+                        },
+                        onSelectAllCategory = { _, _ -> },
+                        onClearLocalData = {},
+                        onDismissMessages = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Ringkasan rules/ menampilkan file terpotong saat masih lewat batas
+        composeTestRule.onNodeWithTag("github_summary_folder_counter_rules_truncated")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Terpotong: 02-panjang.md", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Buka daftar file inline per folder -> pastikan counter skills & knowledge tampil
+        composeTestRule.onNodeWithTag("github_toggle_file_list")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("github_list_folder_counter_rules").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("github_list_folder_counter_skills").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("github_list_folder_counter_knowledge").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("maks. 2 file dipilih", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("dipilih otomatis per bagian", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Bagian > 8.000", substring = true).performScrollTo().assertIsDisplayed()
+
+        // Buka bottom sheet pemilih file dan lepas centang 02-panjang.md -> counter langsung turun
+        composeTestRule.onNodeWithTag("github_pick_files_button")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 3_000) {
+            composeTestRule.onAllNodesWithTag("github_picker_list").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("github_picker_list")
+            .performScrollToNode(hasTestTag("github_file_checkbox_rules/02-panjang.md"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("github_file_checkbox_rules/02-panjang.md").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("github_picker_folder_counter_rules_truncated").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("github_summary_folder_counter_rules_truncated").assertDoesNotExist()
     }
 
     private fun buildZip(vararg entries: Pair<String, String>): ByteArray =

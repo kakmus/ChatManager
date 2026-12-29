@@ -1,7 +1,13 @@
 package com.example.data
 
+import com.example.model.CharLimitStatus
+import com.example.model.GitHubFolderCharStats
+import com.example.model.GitHubKnowledgeFileStats
+import com.example.model.GitHubKnowledgeSectionStats
+import com.example.model.GitHubRulesFolderStats
 import com.example.model.GitHubSelectedContext
 import com.example.model.GitHubSkillDoc
+import com.example.model.GitHubSkillFileStats
 import com.example.model.GitHubSourceCategory
 import com.example.model.GitHubSourceDocument
 
@@ -270,6 +276,110 @@ object PromptContextSelector {
         return warnings
     }
 
+    fun charLimitStatus(usedChars: Int, limitChars: Int): CharLimitStatus = when {
+        limitChars <= 0 -> CharLimitStatus.NORMAL
+        usedChars > limitChars -> CharLimitStatus.EXCEEDED
+        usedChars.toLong() * 10L > limitChars.toLong() * 9L -> CharLimitStatus.WARNING
+        else -> CharLimitStatus.NORMAL
+    }
+
+    /**
+     * Menghitung statistik karakter untuk daftar file GitHub (rules/, skills/, knowledge/)
+     * dengan rumus, judul blok, pemisah ("\n\n"), dan batas yang persis sama dengan penyusun prompt AI.
+     */
+    fun analyzeFolderCharStats(
+        documents: List<GitHubSourceDocument>,
+        selectedPaths: Set<String>
+    ): GitHubFolderCharStats {
+        val allRuleDocs = documents.filter { it.entry.category == GitHubSourceCategory.RULES }
+        val perRuleFileChars = allRuleDocs.associate { it.entry.path to formatRuleBlock(it).length }
+
+        val selectedSortedRules = allRuleDocs
+            .filter { it.entry.path in selectedPaths }
+            .sortedWith(compareBy({ it.entry.fileName.lowercase() }, { it.entry.path.lowercase() }))
+
+        val formattedRuleBlocks = selectedSortedRules.map { it to formatRuleBlock(it) }
+        val joinedRulesChars = formattedRuleBlocks
+            .joinToString("\n\n") { it.second }
+            .trim()
+            .length
+
+        val truncatedFilePaths = LinkedHashSet<String>()
+        val truncatedFileNames = mutableListOf<String>()
+        if (joinedRulesChars > MAX_RULES_CHARS) {
+            val fileNameCounts = selectedSortedRules.groupingBy { it.entry.fileName }.eachCount()
+            var cursor = 0
+            formattedRuleBlocks.forEachIndexed { index, (doc, block) ->
+                if (index > 0) cursor += 2 // pemisah "\n\n"
+                val blockEnd = cursor + block.length
+                cursor = blockEnd
+                if (blockEnd > MAX_RULES_CHARS) {
+                    truncatedFilePaths.add(doc.entry.path)
+                    val displayName = if ((fileNameCounts[doc.entry.fileName] ?: 0) > 1) {
+                        doc.entry.path.removePrefix("${GitHubSourceCategory.RULES.folderName}/")
+                    } else {
+                        doc.entry.fileName
+                    }
+                    truncatedFileNames.add(displayName)
+                }
+            }
+        }
+
+        val rulesStats = GitHubRulesFolderStats(
+            usedChars = joinedRulesChars,
+            maxChars = MAX_RULES_CHARS,
+            selectedCount = selectedSortedRules.size,
+            perFileChars = perRuleFileChars,
+            truncatedFileNames = truncatedFileNames,
+            truncatedFilePaths = truncatedFilePaths,
+            status = charLimitStatus(joinedRulesChars, MAX_RULES_CHARS)
+        )
+
+        val skillsByPath = documents
+            .filter { it.entry.category == GitHubSourceCategory.SKILLS }
+            .associate { doc ->
+                val parsed = parseSkillFrontmatter(doc.entry.path, doc.content)
+                val usedChars = formatSkillBlock(parsed).length
+                doc.entry.path to GitHubSkillFileStats(
+                    path = doc.entry.path,
+                    fileName = doc.entry.fileName,
+                    skillName = parsed.name,
+                    usedChars = usedChars,
+                    maxChars = MAX_SKILLS_CHARS,
+                    status = charLimitStatus(usedChars, MAX_SKILLS_CHARS)
+                )
+            }
+
+        val knowledgeByPath = documents
+            .filter { it.entry.category == GitHubSourceCategory.KNOWLEDGE }
+            .associate { doc ->
+                val chunks = splitKnowledgeByHeadings(doc)
+                val sectionStats = chunks.map { chunk ->
+                    GitHubKnowledgeSectionStats(
+                        title = chunk.title,
+                        usedChars = chunk.text.length,
+                        maxChars = MAX_KNOWLEDGE_CHARS,
+                        status = charLimitStatus(chunk.text.length, MAX_KNOWLEDGE_CHARS)
+                    )
+                }
+                val maxSectionChars = sectionStats.maxOfOrNull { it.usedChars } ?: 0
+                doc.entry.path to GitHubKnowledgeFileStats(
+                    path = doc.entry.path,
+                    fileName = doc.entry.fileName,
+                    totalChars = normalizeNewlines(doc.content).trim().length,
+                    sections = sectionStats,
+                    maxChars = MAX_KNOWLEDGE_CHARS,
+                    status = charLimitStatus(maxSectionChars, MAX_KNOWLEDGE_CHARS)
+                )
+            }
+
+        return GitHubFolderCharStats(
+            rules = rulesStats,
+            skillsByPath = skillsByPath,
+            knowledgeByPath = knowledgeByPath
+        )
+    }
+
     private fun buildRulesSection(ruleDocs: List<GitHubSourceDocument>): Pair<String, Boolean> {
         if (ruleDocs.isEmpty()) return "" to false
         val joined = ruleDocs
@@ -280,10 +390,10 @@ object PromptContextSelector {
         return joined.take(MAX_RULES_CHARS).trimEnd() to true
     }
 
-    private fun formatRuleBlock(doc: GitHubSourceDocument): String =
+    internal fun formatRuleBlock(doc: GitHubSourceDocument): String =
         "### ${doc.entry.fileName}\n${normalizeNewlines(doc.content).trim()}"
 
-    private fun formatSkillBlock(skill: GitHubSkillDoc): String {
+    internal fun formatSkillBlock(skill: GitHubSkillDoc): String {
         val header = if (skill.description.isNotBlank()) {
             "### ${skill.name}\nDeskripsi: ${skill.description}\n"
         } else {

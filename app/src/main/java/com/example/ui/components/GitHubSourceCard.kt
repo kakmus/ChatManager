@@ -38,6 +38,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -64,10 +66,16 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.PromptContextSelector
 import com.example.model.AppSettings
+import com.example.model.CharLimitStatus
+import com.example.model.GitHubFolderCharStats
 import com.example.model.GitHubSourceCategory
+import com.example.model.GitHubSourceDocument
+import com.example.model.GitHubSourceFileEntry
 import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -77,6 +85,7 @@ import java.util.Locale
 fun GitHubSourceCard(
     settings: AppSettings,
     manifest: GitHubSourceManifest?,
+    documents: List<GitHubSourceDocument> = emptyList(),
     syncState: GitHubSyncUiState,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleAutoIncludeNew: (Boolean) -> Unit,
@@ -97,6 +106,12 @@ fun GitHubSourceCard(
 
     val activeSelectedCount = remember(manifest, settings.githubSelectedPaths) {
         manifest?.files?.count { it.path in settings.githubSelectedPaths } ?: 0
+    }
+    val folderCharStats = remember(documents, settings.githubSelectedPaths) {
+        PromptContextSelector.analyzeFolderCharStats(
+            documents = documents,
+            selectedPaths = settings.githubSelectedPaths
+        )
     }
 
     if (showClearDialog) {
@@ -129,6 +144,7 @@ fun GitHubSourceCard(
     if (showFilePicker && manifest != null) {
         GitHubFilePickerBottomSheet(
             manifest = manifest,
+            folderCharStats = folderCharStats,
             selectedPaths = settings.githubSelectedPaths,
             autoIncludeNewFiles = settings.githubAutoIncludeNewFiles,
             onToggleAutoIncludeNew = onToggleAutoIncludeNew,
@@ -460,6 +476,14 @@ fun GitHubSourceCard(
                     )
                 }
 
+                if (manifest.rulesCount > 0 && documents.isNotEmpty()) {
+                    GitHubFolderCounterBanner(
+                        category = GitHubSourceCategory.RULES,
+                        stats = folderCharStats,
+                        tagPrefix = "github_summary_folder_counter"
+                    )
+                }
+
                 OutlinedButton(
                     onClick = { showFilePicker = true },
                     modifier = Modifier
@@ -479,7 +503,9 @@ fun GitHubSourceCard(
 
                 TextButton(
                     onClick = { showFileList = !showFileList },
-                    modifier = Modifier.testTag("github_toggle_file_list")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("github_toggle_file_list")
                 ) {
                     Icon(
                         imageVector = if (showFileList) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -505,44 +531,99 @@ fun GitHubSourceCard(
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            manifest.files.forEach { file ->
-                                val isActive = file.path in settings.githubSelectedPaths
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = file.path,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isActive) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (file.isNew) {
-                                            StatusPill(
-                                                text = stringResource(R.string.github_badge_new),
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isActive) "aktif" else "nonaktif",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isActive) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
+                            GitHubSourceCategory.entries.forEach { category ->
+                                val files = manifest.filesFor(category)
+                                if (files.isEmpty()) return@forEach
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.FolderOpen,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        Text(
+                                            text = "${category.folderName}/ (${files.size})",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+
+                                    if (documents.isNotEmpty()) {
+                                        GitHubFolderCounterBanner(
+                                            category = category,
+                                            stats = folderCharStats,
+                                            tagPrefix = "github_list_folder_counter"
+                                        )
+                                    }
+
+                                    files.forEach { file ->
+                                        val isActive = file.path in settings.githubSelectedPaths
+                                        val isTruncatedRule = category == GitHubSourceCategory.RULES &&
+                                            file.path in folderCharStats.rules.truncatedFilePaths
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = file.fileName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = if (isActive) {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (isTruncatedRule) {
+                                                        StatusPill(
+                                                            text = stringResource(R.string.github_rules_truncated_badge),
+                                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                                        )
+                                                    }
+                                                    if (file.isNew) {
+                                                        StatusPill(
+                                                            text = stringResource(R.string.github_badge_new),
+                                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (isActive) "aktif" else "nonaktif",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isActive) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (documents.isNotEmpty()) {
+                                                GitHubFileCharDetails(
+                                                    entry = file,
+                                                    stats = folderCharStats,
+                                                    tagPrefix = "github_list_file_char"
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -583,6 +664,7 @@ fun GitHubSourceCard(
 @Composable
 private fun GitHubFilePickerBottomSheet(
     manifest: GitHubSourceManifest,
+    folderCharStats: GitHubFolderCharStats,
     selectedPaths: Set<String>,
     autoIncludeNewFiles: Boolean,
     onToggleAutoIncludeNew: (Boolean) -> Unit,
@@ -647,7 +729,8 @@ private fun GitHubFilePickerBottomSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .heightIn(max = 420.dp)
+                    .testTag("github_picker_list"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 GitHubSourceCategory.entries.forEach { category ->
@@ -656,40 +739,52 @@ private fun GitHubFilePickerBottomSheet(
                     val allChecked = files.all { it.path in selectedPaths }
 
                     item(key = "header_${category.folderName}") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.FolderOpen,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "${category.folderName}/ (${files.size})",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                            }
-                            TextButton(
-                                onClick = { onSelectAllCategory(category, !allChecked) },
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("github_select_all_${category.folderName}")
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    if (allChecked) {
-                                        stringResource(R.string.github_deselect_all)
-                                    } else {
-                                        stringResource(R.string.github_select_all)
-                                    }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${category.folderName}/ (${files.size})",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onSelectAllCategory(category, !allChecked) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_select_all_${category.folderName}")
+                                ) {
+                                    Text(
+                                        if (allChecked) {
+                                            stringResource(R.string.github_deselect_all)
+                                        } else {
+                                            stringResource(R.string.github_select_all)
+                                        }
+                                    )
+                                }
+                            }
+                            if (folderCharStats.rules.perFileChars.isNotEmpty() ||
+                                folderCharStats.skillsByPath.isNotEmpty() ||
+                                folderCharStats.knowledgeByPath.isNotEmpty()
+                            ) {
+                                GitHubFolderCounterBanner(
+                                    category = category,
+                                    stats = folderCharStats,
+                                    tagPrefix = "github_picker_folder_counter"
                                 )
                             }
                         }
@@ -697,6 +792,8 @@ private fun GitHubFilePickerBottomSheet(
 
                     items(files, key = { it.path }) { entry ->
                         val checked = entry.path in selectedPaths
+                        val isTruncatedRule = category == GitHubSourceCategory.RULES &&
+                            entry.path in folderCharStats.rules.truncatedFilePaths
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -704,10 +801,10 @@ private fun GitHubFilePickerBottomSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { onToggleFile(entry.path, !checked) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (checked) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            color = when {
+                                isTruncatedRule -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+                                checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                             }
                         ) {
                             Row(
@@ -721,7 +818,10 @@ private fun GitHubFilePickerBottomSheet(
                                     onCheckedChange = { onToggleFile(entry.path, it) },
                                     modifier = Modifier.testTag("github_file_checkbox_${entry.path}")
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -733,6 +833,13 @@ private fun GitHubFilePickerBottomSheet(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        if (isTruncatedRule) {
+                                            StatusPill(
+                                                text = stringResource(R.string.github_rules_truncated_badge),
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
                                         if (entry.isNew) {
                                             StatusPill(
                                                 text = stringResource(R.string.github_badge_new),
@@ -747,6 +854,11 @@ private fun GitHubFilePickerBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                    GitHubFileCharDetails(
+                                        entry = entry,
+                                        stats = folderCharStats,
+                                        tagPrefix = "github_picker_file_char"
                                     )
                                 }
                             }
@@ -768,6 +880,334 @@ private fun GitHubFilePickerBottomSheet(
         }
     }
 }
+
+@Composable
+private fun GitHubFolderCounterBanner(
+    category: GitHubSourceCategory,
+    stats: GitHubFolderCharStats,
+    tagPrefix: String
+) {
+    val limitColors = @Composable { status: CharLimitStatus ->
+        when (status) {
+            CharLimitStatus.NORMAL -> Triple(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                MaterialTheme.colorScheme.onSurface,
+                MaterialTheme.colorScheme.primary
+            )
+            CharLimitStatus.WARNING -> Triple(
+                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+                MaterialTheme.colorScheme.onTertiaryContainer,
+                MaterialTheme.colorScheme.tertiary
+            )
+            CharLimitStatus.EXCEEDED -> Triple(
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                MaterialTheme.colorScheme.onErrorContainer,
+                MaterialTheme.colorScheme.error
+            )
+        }
+    }
+
+    when (category) {
+        GitHubSourceCategory.RULES -> {
+            val rules = stats.rules
+            val (bg, fg, accent) = limitColors(rules.status)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${tagPrefix}_rules"),
+                shape = RoundedCornerShape(10.dp),
+                color = bg
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.github_rules_counter_title,
+                                formatCharCount(rules.usedChars),
+                                formatCharCount(rules.maxChars)
+                            ),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = fg
+                        )
+                        Text(
+                            text = if (rules.overLimitChars > 0) {
+                                stringResource(
+                                    R.string.github_rules_over_limit,
+                                    formatCharCount(rules.overLimitChars)
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.github_rules_remaining,
+                                    formatCharCount(rules.remainingChars)
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = fg
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = {
+                            if (rules.maxChars > 0) {
+                                (rules.usedChars.toFloat() / rules.maxChars.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = accent,
+                        trackColor = fg.copy(alpha = 0.16f)
+                    )
+                    if (rules.truncatedFileNames.isNotEmpty()) {
+                        Text(
+                            text = stringResource(
+                                R.string.github_rules_truncated_list,
+                                rules.truncatedFileNames.joinToString(", ")
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("${tagPrefix}_rules_truncated")
+                        )
+                    }
+                }
+            }
+        }
+
+        GitHubSourceCategory.SKILLS -> {
+            val worstSkillStatus = when {
+                stats.skillsByPath.values.any { it.status == CharLimitStatus.EXCEEDED } -> CharLimitStatus.EXCEEDED
+                stats.skillsByPath.values.any { it.status == CharLimitStatus.WARNING } -> CharLimitStatus.WARNING
+                else -> CharLimitStatus.NORMAL
+            }
+            val (bg, fg, _) = limitColors(worstSkillStatus)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${tagPrefix}_skills"),
+                shape = RoundedCornerShape(10.dp),
+                color = bg
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.github_skills_folder_note,
+                        formatCharCount(PromptContextSelector.MAX_SKILLS_CHARS),
+                        PromptContextSelector.MAX_SKILLS_COUNT
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        GitHubSourceCategory.KNOWLEDGE -> {
+            val worstKnowledgeStatus = when {
+                stats.knowledgeByPath.values.any { it.status == CharLimitStatus.EXCEEDED } -> CharLimitStatus.EXCEEDED
+                stats.knowledgeByPath.values.any { it.status == CharLimitStatus.WARNING } -> CharLimitStatus.WARNING
+                else -> CharLimitStatus.NORMAL
+            }
+            val (bg, fg, _) = limitColors(worstKnowledgeStatus)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${tagPrefix}_knowledge"),
+                shape = RoundedCornerShape(10.dp),
+                color = bg
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.github_knowledge_folder_note,
+                        formatCharCount(PromptContextSelector.MAX_KNOWLEDGE_CHARS)
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubFileCharDetails(
+    entry: GitHubSourceFileEntry,
+    stats: GitHubFolderCharStats,
+    tagPrefix: String
+) {
+    when (entry.category) {
+        GitHubSourceCategory.RULES -> {
+            val blockChars = stats.rules.perFileChars[entry.path] ?: return
+            val isTruncated = entry.path in stats.rules.truncatedFilePaths
+            Text(
+                text = if (isTruncated) {
+                    "${formatCharCount(blockChars)} karakter (dengan judul) · ${stringResource(R.string.github_rules_truncated_badge)}"
+                } else {
+                    "${formatCharCount(blockChars)} karakter (dengan judul)"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isTruncated) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.testTag("${tagPrefix}_${entry.path}")
+            )
+        }
+
+        GitHubSourceCategory.SKILLS -> {
+            val skillStats = stats.skillsByPath[entry.path] ?: return
+            val textColor = statusTextColor(skillStats.status)
+            val summary = if (skillStats.overLimitChars > 0) {
+                stringResource(
+                    R.string.github_file_char_over,
+                    formatCharCount(skillStats.usedChars),
+                    formatCharCount(skillStats.maxChars),
+                    formatCharCount(skillStats.overLimitChars)
+                )
+            } else {
+                stringResource(
+                    R.string.github_file_char_remaining,
+                    formatCharCount(skillStats.usedChars),
+                    formatCharCount(skillStats.maxChars),
+                    formatCharCount(skillStats.remainingChars)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = textColor,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .testTag("${tagPrefix}_${entry.path}")
+                )
+                LimitStatusPill(skillStats.status)
+            }
+        }
+
+        GitHubSourceCategory.KNOWLEDGE -> {
+            val knowledgeStats = stats.knowledgeByPath[entry.path] ?: return
+            val textColor = statusTextColor(knowledgeStats.status)
+            val summary = if (knowledgeStats.sections.size <= 1) {
+                if (knowledgeStats.overLimitChars > 0) {
+                    stringResource(
+                        R.string.github_file_char_over,
+                        formatCharCount(knowledgeStats.maxSectionChars),
+                        formatCharCount(knowledgeStats.maxChars),
+                        formatCharCount(knowledgeStats.overLimitChars)
+                    )
+                } else {
+                    stringResource(
+                        R.string.github_file_char_remaining,
+                        formatCharCount(knowledgeStats.maxSectionChars),
+                        formatCharCount(knowledgeStats.maxChars),
+                        formatCharCount(knowledgeStats.remainingChars)
+                    )
+                }
+            } else {
+                if (knowledgeStats.overLimitChars > 0) {
+                    stringResource(
+                        R.string.github_knowledge_multi_section_over,
+                        knowledgeStats.sections.size,
+                        formatCharCount(knowledgeStats.maxSectionChars),
+                        formatCharCount(knowledgeStats.maxChars),
+                        formatCharCount(knowledgeStats.overLimitChars)
+                    )
+                } else {
+                    stringResource(
+                        R.string.github_knowledge_multi_section_remaining,
+                        knowledgeStats.sections.size,
+                        formatCharCount(knowledgeStats.maxSectionChars),
+                        formatCharCount(knowledgeStats.maxChars),
+                        formatCharCount(knowledgeStats.remainingChars)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textColor,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("${tagPrefix}_${entry.path}")
+                    )
+                    LimitStatusPill(knowledgeStats.status)
+                }
+                knowledgeStats.sections
+                    .filter { it.status != CharLimitStatus.NORMAL }
+                    .forEach { section ->
+                        val sectionText = if (section.status == CharLimitStatus.EXCEEDED) {
+                            stringResource(
+                                R.string.github_knowledge_oversized_section,
+                                formatCharCount(section.maxChars),
+                                section.title,
+                                formatCharCount(section.usedChars),
+                                formatCharCount(section.overLimitChars)
+                            )
+                        } else {
+                            stringResource(
+                                R.string.github_knowledge_warning_section,
+                                section.title,
+                                formatCharCount(section.usedChars),
+                                formatCharCount(section.maxChars),
+                                formatCharCount(section.remainingChars)
+                            )
+                        }
+                        Text(
+                            text = "• $sectionText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusTextColor(section.status),
+                            modifier = Modifier.testTag("${tagPrefix}_section_${entry.path}_${section.title}")
+                        )
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LimitStatusPill(status: CharLimitStatus) {
+    when (status) {
+        CharLimitStatus.NORMAL -> Unit
+        CharLimitStatus.WARNING -> StatusPill(
+            text = stringResource(R.string.github_near_limit_badge),
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        CharLimitStatus.EXCEEDED -> StatusPill(
+            text = stringResource(R.string.github_over_limit_badge),
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer
+        )
+    }
+}
+
+@Composable
+private fun statusTextColor(status: CharLimitStatus): Color = when (status) {
+    CharLimitStatus.NORMAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    CharLimitStatus.WARNING -> MaterialTheme.colorScheme.tertiary
+    CharLimitStatus.EXCEEDED -> MaterialTheme.colorScheme.error
+}
+
+private fun formatCharCount(value: Int): String =
+    NumberFormat.getIntegerInstance(Locale.forLanguageTag("id-ID")).format(value)
 
 private fun formatSyncTime(timestampMs: Long): String {
     if (timestampMs <= 0L) return "-"

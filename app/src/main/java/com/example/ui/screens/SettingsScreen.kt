@@ -115,6 +115,7 @@ import com.example.model.AppSettings
 import com.example.model.DraftGreeting
 import com.example.model.DraftSalutation
 import com.example.model.GitHubSourceCategory
+import com.example.model.GitHubSourceDocument
 import com.example.model.GitHubSourceManifest
 import com.example.model.GitHubSyncUiState
 import com.example.model.PromptPreset
@@ -208,6 +209,7 @@ fun SettingsScreen(
     onToggleWaBusiness: (Boolean) -> Unit,
     onClearAllLogs: () -> Unit,
     githubManifest: GitHubSourceManifest? = null,
+    githubDocuments: List<GitHubSourceDocument> = emptyList(),
     githubSyncState: GitHubSyncUiState = GitHubSyncUiState(),
     onToggleGitHubEnabled: (Boolean) -> Unit = {},
     onToggleGitHubAutoIncludeNew: (Boolean) -> Unit = {},
@@ -1547,6 +1549,7 @@ fun SettingsScreen(
             GitHubSourceCard(
                 settings = settings,
                 manifest = githubManifest,
+                documents = githubDocuments,
                 syncState = githubSyncState,
                 onToggleEnabled = onToggleGitHubEnabled,
                 onToggleAutoIncludeNew = onToggleGitHubAutoIncludeNew,

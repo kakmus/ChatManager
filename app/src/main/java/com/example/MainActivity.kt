@@ -230,6 +230,7 @@ private fun BalasAiApp(
     val serviceTicketTestState by viewModel.serviceTicketTestState.collectAsStateWithLifecycle()
     val rulesError by viewModel.rulesError.collectAsStateWithLifecycle()
     val githubManifest by viewModel.githubManifest.collectAsStateWithLifecycle()
+    val githubDocuments by viewModel.githubDocuments.collectAsStateWithLifecycle()
     val githubSyncState by viewModel.githubSyncState.collectAsStateWithLifecycle()
     val replyTemplateState by viewModel.replyTemplateState.collectAsStateWithLifecycle()
     val replyTemplateUiState by viewModel.replyTemplateUiState.collectAsStateWithLifecycle()
@@ -595,6 +596,7 @@ private fun BalasAiApp(
                                     onToggleWaBusiness = viewModel::setWaBusinessEnabled,
                                     onClearAllLogs = viewModel::clearAllLogs,
                                     githubManifest = githubManifest,
+                                    githubDocuments = githubDocuments,
                                     githubSyncState = githubSyncState,
                                     onToggleGitHubEnabled = viewModel::setGitHubSourceEnabled,
                                     onToggleGitHubAutoIncludeNew = viewModel::setGitHubAutoIncludeNewFiles,

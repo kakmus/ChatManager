@@ -601,4 +601,21 @@
     <string name="reply_mode_confirm_update_title">Simpan Perubahan Setelan \"%1$s\"?</string>
     <string name="reply_mode_confirm_update_desc">Antrean balasan yang belum terkirim akan dibatalkan agar memakai aturan terbaru.</string>
     <string name="reply_mode_status_active_label">Mode aktif: %1$s</string>
+
+    <!-- Penghitung Karakter Sumber GitHub -->
+    <string name="github_rules_counter_title">Total dicentang: %1$s / %2$s karakter</string>
+    <string name="github_rules_remaining">Sisa %1$s karakter</string>
+    <string name="github_rules_over_limit">Sisa 0 karakter (lewat %1$s)</string>
+    <string name="github_rules_truncated_list">Terpotong: %1$s</string>
+    <string name="github_rules_truncated_badge">Terpotong</string>
+    <string name="github_skills_folder_note">Ukuran dihitung per file (batas %1$s karakter). Total tidak dijumlahkan karena hanya maks. %2$d file dipilih per pesan.</string>
+    <string name="github_knowledge_folder_note">Isinya dipilih otomatis per bagian (heading) sesuai pesan pelanggan, batas %1$s karakter per pesan.</string>
+    <string name="github_file_char_remaining">%1$s / %2$s karakter · Sisa %3$s</string>
+    <string name="github_file_char_over">%1$s / %2$s karakter · Sisa 0 (lewat %3$s)</string>
+    <string name="github_knowledge_multi_section_remaining">%1$d bagian · maks. %2$s / %3$s karakter · Sisa %4$s</string>
+    <string name="github_knowledge_multi_section_over">%1$d bagian · maks. %2$s / %3$s karakter · Sisa 0 (lewat %4$s)</string>
+    <string name="github_knowledge_oversized_section">Bagian &gt; %1$s: \"%2$s\" (%3$s karakter · sisa 0, lewat %4$s)</string>
+    <string name="github_knowledge_warning_section">Bagian &gt; 90%%: \"%1$s\" (%2$s / %3$s karakter · sisa %4$s)</string>
+    <string name="github_over_limit_badge">Lewat batas</string>
+    <string name="github_near_limit_badge">&gt; 90%%</string>
 </resources>
